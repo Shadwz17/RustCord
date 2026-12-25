@@ -334,6 +334,34 @@ fn more_badges(ui: &mut Ui, t: &crate::style::Theme, hidden: usize) -> egui::Res
     resp
 }
 
+// Hover previews the remaining badges. A click opens the owner's editor
+// or a read-only list of all badges visible on someone else's profile.
+fn badge_overflow(ui: &mut Ui, t: &crate::style::Theme, hidden: usize, owner: Option<Id>, rows: impl Fn(&mut Ui, bool)) -> bool {
+    let r = more_badges(ui, t, hidden);
+    let clicked = r.clicked();
+    if let Some(owner) = owner {
+        let popup = ui.make_persistent_id(("profile_badges", owner));
+        if clicked {
+            ui.memory_mut(|m| m.toggle_popup(popup));
+        }
+        if ui.memory(|m| m.is_popup_open(popup)) {
+            egui::popup_below_widget(ui, popup, &r, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                ui.set_width(280.0_f32.min(ui.ctx().screen_rect().width() - 32.0));
+                super::scroll::vertical().max_height(300.0).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    rows(ui, true);
+                });
+            });
+            return false;
+        }
+    }
+    r.on_hover_ui(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        rows(ui, false);
+    });
+    clicked && owner.is_none()
+}
+
 /// What the card asks the caller to do.
 #[derive(Default)]
 struct CardOut {
@@ -1714,17 +1742,15 @@ impl RustCord {
                                         }
                                     }
                                     rustcord_badge(ui);
-                                    if rich.len() > SHOWN {
-                                        let r = more_badges(ui, t, rich.len() - SHOWN);
-                                        let r = r.on_hover_ui(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 6.0;
-                                            for b in &rich[SHOWN..] {
-                                                super::badges::tooltip_row(ui, t, b);
-                                            }
-                                        });
-                                        if is_me && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                            out.badges = Some((badges.clone(), 0));
+                                    if rich.len() > SHOWN && badge_overflow(ui, t, rich.len() - SHOWN, (!is_me).then_some(user.id), |ui, all| {
+                                        for b in &rich[if all { 0 } else { SHOWN }..] {
+                                            super::badges::tooltip_row(ui, t, b);
                                         }
+                                        if all {
+                                            rustcord_badge(ui);
+                                        }
+                                    }) {
+                                        out.badges = Some((badges.clone(), 0));
                                     }
                                     return;
                                 }
@@ -1741,21 +1767,18 @@ impl RustCord {
                                     }
                                 }
                                 rustcord_badge(ui);
-                                if badges.len() > SHOWN {
-                                    // Discord: "+N" lists the rest, each with its icon; yours opens the badge window.
-                                    let r = more_badges(ui, t, badges.len() - SHOWN);
-                                    let r = r.on_hover_ui(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 6.0;
-                                        for b in &badges[SHOWN..] {
-                                            ui.horizontal(|ui| {
-                                                ui.add(egui::Image::new(b.icon_url()).fit_to_exact_size(vec2(18.0, 18.0)));
-                                                ui.label(RichText::new(badge_text(b)).size(13.0).color(t.header_primary));
-                                            });
-                                        }
-                                    });
-                                    if is_me && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                        out.badges = Some((badges.clone(), SHOWN));
+                                if badges.len() > SHOWN && badge_overflow(ui, t, badges.len() - SHOWN, (!is_me).then_some(user.id), |ui, all| {
+                                    for b in &badges[if all { 0 } else { SHOWN }..] {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::Image::new(b.icon_url()).fit_to_exact_size(vec2(18.0, 18.0)));
+                                            ui.label(RichText::new(badge_text(b)).size(13.0).color(t.header_primary));
+                                        });
                                     }
+                                    if all {
+                                        rustcord_badge(ui);
+                                    }
+                                }) {
+                                    out.badges = Some((badges.clone(), SHOWN));
                                 }
                             });
                         });
@@ -4686,6 +4709,36 @@ mod tests {
         assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(3)))), now), ClearAfter::Hours4);
         assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(5)))), now), ClearAfter::Today);
         assert_eq!(ClearAfter::initial(Some(&status(Some(tomorrow))), now), ClearAfter::Today);
+    }
+
+    #[test]
+    fn clicking_another_profiles_badge_count_opens_all_badges() {
+        let ctx = egui::Context::default();
+        let theme = crate::style::Theme::preset("dark");
+        let frame = |pressed: Option<bool>, owner| {
+            let pos = pos2(16.0, 16.0);
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            }
+            let all = std::cell::Cell::new(false);
+            let mut edit = false;
+            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    edit = badge_overflow(ui, &theme, 1, owner, |_, show_all| all.set(show_all));
+                });
+            });
+            (all.get(), edit)
+        };
+        let other = Some(Id(42));
+        assert_eq!(frame(None, other), (false, false));
+        frame(Some(true), other);
+        assert_eq!(frame(Some(false), other), (true, false));
+        assert_eq!(frame(None, other), (true, false));
+        frame(Some(true), other);
+        assert_eq!(frame(Some(false), other), (false, false));
+        frame(Some(true), None);
+        assert_eq!(frame(Some(false), None), (false, true));
     }
 
     #[test]
