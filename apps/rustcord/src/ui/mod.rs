@@ -2916,22 +2916,40 @@ pub fn tag_chip_width(painter: &egui::Painter, tag: &str, badge: bool) -> f32 {
     4.0 + if badge { 15.0 } else { 0.0 } + text + 5.0
 }
 
+/// Nameplate art can be any colour behind a tag. Give the small lettering
+/// a known background and keep the theme's heading colour at 4.5:1 or better.
+fn tag_colours(t: &Theme) -> (Color32, Color32) {
+    let bg = if t.light { rgb(0xe5e5e9) } else { rgb(0x29292e) };
+    let fg = t.header_primary;
+    let a = crate::style::luminance(bg) + 0.05;
+    let b = crate::style::luminance(fg) + 0.05;
+    let ink = if fg.is_opaque() && a.max(b) >= 4.5 * a.min(b) {
+        fg
+    } else if t.light {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    (bg, ink)
+}
+
 /// A painted server tag chip (badge + tag) starting at `left` x, centred on
 /// `y`. Returns the chip's width.
 pub fn paint_tag_chip(ui: &Ui, painter: &egui::Painter, left: f32, y: f32, tag: &str, badge: Option<&str>, t: &Theme) -> f32 {
+    let (bg, ink) = tag_colours(t);
     let font = bold_font(11.0);
-    let galley = painter.layout_no_wrap(tag.to_string(), font, t.header_primary);
+    let galley = painter.layout_no_wrap(tag.to_string(), font, ink);
     let badge_w = if badge.is_some() { 15.0 } else { 0.0 };
     let w = 4.0 + badge_w + galley.size().x + 5.0;
     let rect = Rect::from_min_size(pos2(left, y - 9.0), vec2(w, 18.0));
-    painter.rect_filled(rect, 4.0, crate::style::overlay(0.16));
+    painter.rect_filled(rect, 4.0, bg);
     if let Some(b) = badge {
         let r = Rect::from_center_size(pos2(left + 4.0 + 6.0, y), vec2(12.0, 12.0));
         if painter.clip_rect().contains_rect(r) {
             egui::Image::new(b.to_string()).paint_at(ui, r);
         }
     }
-    painter.galley(pos2(left + 4.0 + badge_w, y - galley.size().y / 2.0), galley, t.header_primary);
+    painter.galley(pos2(left + 4.0 + badge_w, y - galley.size().y / 2.0), galley, ink);
     w
 }
 
@@ -3541,6 +3559,16 @@ mod acronym_tests {
         assert_eq!(acronym("my-cool_server"), "m-c");
         assert_eq!(acronym("A B C D E F G"), "ABCDEFG");
         assert_eq!(acronym("   "), "?");
+    }
+}
+
+#[test]
+fn tags_keep_readable_headings_and_replace_low_contrast_ones() {
+    for (name, faint, expected) in [("dark", rgb(0x303035), Color32::WHITE), ("light", rgb(0xeeeeee), Color32::BLACK)] {
+        let mut t = Theme::preset(name);
+        assert_eq!(tag_colours(&t).1, t.header_primary);
+        t.header_primary = faint;
+        assert_eq!(tag_colours(&t).1, expected);
     }
 }
 

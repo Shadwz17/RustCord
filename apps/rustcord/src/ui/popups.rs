@@ -273,17 +273,18 @@ impl RustCord {
     }
 
     /// The server tag chip on a profile card (Discord web, 2026-12-01): 24 px
-    /// tall, 8 px corners, mod 12 % inside a 1 px `edge`; 9 px in, a 14 px
+    /// tall, 8 px corners and a 1 px `edge`. 9 px in, a 14 px
     /// badge, 2 px, the tag in 12 px.
     pub fn profile_tag_chip(&self, ui: &mut Ui, t: &crate::style::Theme, tag: &str, badge: Option<String>, edge: Color32) -> Option<egui::Pos2> {
-        let galley = ui.painter().layout_no_wrap(tag.to_string(), FontId::proportional(12.0), t.header_primary);
+        let (bg, ink) = super::tag_colours(t);
+        let galley = ui.painter().layout_no_wrap(tag.to_string(), FontId::proportional(12.0), ink);
         let badge_w = if badge.is_some() { 14.0 + 2.0 } else { 0.0 };
         let (r, _) = ui.allocate_exact_size(vec2(9.0 + badge_w + galley.size().x + 9.0, 24.0), Sense::hover());
-        ui.painter().rect(r.shrink(0.5), 8.0, crate::style::overlay(0.12), Stroke::new(1.0_f32, edge));
+        ui.painter().rect(r.shrink(0.5), 8.0, bg, Stroke::new(1.0_f32, edge));
         if let Some(b) = badge {
             egui::Image::new(b).paint_at(ui, Rect::from_center_size(pos2(r.left() + 9.0 + 7.0, r.center().y), vec2(14.0, 14.0)));
         }
-        ui.painter().galley(pos2(r.left() + 9.0 + badge_w, r.center().y - galley.size().y / 2.0), galley, t.header_primary);
+        ui.painter().galley(pos2(r.left() + 9.0 + badge_w, r.center().y - galley.size().y / 2.0), galley, ink);
         let click = ui.interact(r, ui.id().with(("profile_tag_chip", tag)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         click.clicked().then(|| click.interact_pointer_pos().unwrap_or(r.right_top()))
     }
