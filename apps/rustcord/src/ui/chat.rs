@@ -6677,6 +6677,9 @@ impl RustCord {
                 let w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), color).size().x) + 24.0;
                 let mr = Rect::from_min_size(pos2(close.left() - w, bar.top()), vec2(w, 32.0));
                 let resp = ui.interact(mr, ui.id().with(("reply_mention", ch.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.hovered() {
+                    p.rect_filled(mr, 0.0, t.bg_hover);
+                }
                 p.text(mr.center(), Align2::CENTER_CENTER, label, font, color);
                 // (The line between the two buttons.)
                 p.vline(mr.right(), (bar.top() + 8.0)..=(bar.bottom() - 8.0), Stroke::new(1.0_f32, t.border_subtle));
