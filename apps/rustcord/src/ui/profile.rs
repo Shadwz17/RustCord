@@ -421,6 +421,42 @@ fn status_quote(replied: bool, name: &str, source: ReplySource, details: &str) -
     quote
 }
 
+fn status_bubble_layout(
+    ui: &Ui,
+    id: egui::Id,
+    mut job: egui::text::LayoutJob,
+    origin: egui::Pos2,
+    widest: f32,
+    emoji_w: f32,
+    has_actions: bool,
+) -> (std::sync::Arc<egui::Galley>, Rect) {
+    job.wrap.max_rows = 2;
+    job.wrap.overflow_character = Some('…');
+    let preview = ui.painter().layout_job(job);
+    let height = |g: &egui::Galley| g.size().y.max(g.rows.len().max(1) as f32 * 18.0).max(emoji_w) + 18.0;
+    let width = if preview.elided { widest } else { (preview.size().x + emoji_w + 26.0).clamp(42.0, widest) };
+    let bubble = Rect::from_min_size(origin, vec2(width, height(&preview)));
+    if preview.elided {
+        // Keep it open as the pointer travels down the expanded text or
+        // up to the React and Reply buttons.
+        let key = id.with("expanded");
+        let was_open = ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
+        let over_bar = has_actions && ui.rect_contains_pointer(Rect::from_min_size(bubble.right_top() - vec2(68.0, 16.0), vec2(60.0, 30.0)));
+        if was_open || over_bar || ui.rect_contains_pointer(bubble) {
+            let mut full = (*preview.job).clone();
+            full.wrap.max_rows = usize::MAX;
+            let galley = ui.painter().layout_job(full);
+            let expanded = Rect::from_min_size(origin, vec2(width, height(&galley)));
+            let open = over_bar || ui.rect_contains_pointer(expanded);
+            ui.data_mut(|d| d.insert_temp(key, open));
+            if open {
+                return (galley, expanded);
+            }
+        }
+    }
+    (preview, bubble)
+}
+
 /// Discord's React / Reply bar on someone's status, avatar or activity:
 /// 60 × 30 at `corner` (its top-right), two 26 × 24 buttons, shown while the
 /// pointer is on `over` or the bar. Some((react, the button)) when clicked.
@@ -1376,78 +1412,6 @@ impl RustCord {
             }
         }
 
-        // Custom status: Discord's thought bubble beside the avatar (the
-        // highest surface, 16 px corners, a 20 px and a 10 px circle rising
-        // from its corner; two lines at most). Yours opens the "Set a custom
-        // status" dialog (or offers to add one).
-        let status = self.custom_status_of(user.id).filter(|(e, t)| e.is_some() || !t.is_empty());
-        if status.is_some() || is_me {
-            let themed = self.theme_colors(user.id, guild).is_some();
-            let inner = slot.min + vec2(inset, inset);
-            // Where Discord puts it, and how wide it may get.
-            let (left, top, widest) = match kind {
-                CardKind::Popout => (inner.x + 105.0, inner.y + BANNER_H - 7.0, 181.0),
-                CardKind::Panel => (inner.x + 109.0, inner.y + BANNER_H - 7.0, 181.0),
-                CardKind::Full => (slot.left() + 172.0, slot.top() + FULL_BANNER_H - 8.0, w - 172.0 - 16.0),
-                CardKind::Account => (av.right() + 14.0, banner.bottom() - 10.0, w - av_size - 46.0),
-            };
-            let hovered = is_me && ui.rect_contains_pointer(Rect::from_min_size(pos2(left, top), vec2(widest, 36.0)));
-            let said = status.as_ref().map(|(_, text)| text.clone());
-            let (emoji, text, color) = match status {
-                Some((e, text)) => (e, text, t.text_normal),
-                None => (None, crate::i18n::tr("Add Status").to_string(), if hovered { t.text_normal } else { t.text_muted }),
-            };
-            // An emoji alone is 32 px; beside text it is 16 px and 4 px away.
-            let emoji_w = match (&emoji, text.is_empty()) {
-                (Some(_), true) => 32.0,
-                (Some(_), false) => 20.0,
-                (None, _) => 0.0,
-            };
-            let mut job = egui::text::LayoutJob::simple(text, FontId::proportional(14.0), color, (widest - 26.0 - emoji_w).max(40.0));
-            job.wrap.max_rows = 2;
-            job.wrap.overflow_character = Some('…');
-            let galley = ui.painter().layout_job(job);
-            let content_h = if emoji_w == 32.0 { 32.0 } else { galley.rows.len().max(1) as f32 * 18.0 };
-            let bubble = Rect::from_min_size(pos2(left, top), vec2((galley.size().x + emoji_w + 26.0).clamp(42.0, widest), content_h + 18.0));
-            let fill = self.themed_surface(user.id, guild, 0x2c2d32).unwrap_or_else(|| surface_highest(&self.theme));
-            let fill = if hovered && ui.rect_contains_pointer(bubble) { fill.lerp_to_gamma(if t.light { Color32::BLACK } else { Color32::WHITE }, 0.04) } else { fill };
-            // --border-muted, or --border-strong on a profile theme.
-            let edge = Stroke::new(1.0_f32, if themed { crate::style::rgba(150, 150, 159, 112) } else { t.border_subtle });
-            let p = ui.painter();
-            p.add(Shadow { offset: vec2(0.0, 1.0), blur: 4.0, spread: 0.0, color: Color32::from_black_alpha(36) }.as_shape(bubble, Rounding::same(16.0)));
-            p.circle(bubble.min + vec2(2.0, -10.0), 4.5, fill, edge);
-            p.rect(bubble.shrink(0.5), 16.0, fill, edge);
-            // The larger circle merges into the bubble: its fill covers the
-            // bubble's edge, and the bubble's inside covers the rest of it.
-            p.circle(bubble.min + vec2(20.0, 2.0), 9.5, fill, edge);
-            p.rect_filled(bubble.shrink(1.0), 15.0, fill);
-            let (mut x, y) = (bubble.left() + 13.0, bubble.top() + 9.0);
-            if let Some(e) = &emoji {
-                let px = if emoji_w == 32.0 { 32.0 } else { 16.0 };
-                super::paint_contained(ui, Rect::from_min_size(pos2(x, y + (content_h.min(18.0).max(px) - px) / 2.0), vec2(px, px)), egui::Image::new(e.as_str()));
-                x += emoji_w;
-            }
-            ui.painter().galley(pos2(x, y + (content_h - galley.size().y) / 2.0), galley, color);
-            let status_id = egui::Id::new(("status_bubble", user.id.0, kind as u8));
-            let hit = ui.interact(bubble, status_id, if is_me { Sense::click() } else { Sense::hover() });
-            if let Some(text) = said.as_ref().filter(|text| !text.is_empty()) {
-                hit.clone().on_hover_text_at_pointer(text);
-            }
-            if is_me && hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                out.edit_status = true;
-            }
-            // Someone else's: Discord's React / Reply bar rides the bubble's
-            // top-right corner while the pointer is on either (60 × 30, two
-            // 26 × 24 buttons).
-            if let (false, false, Some(said)) = (is_me, user.bot, said) {
-                let id = egui::Id::new(("status_bar", user.id.0, kind as u8));
-                match interaction_bar(ui, t, id, bubble, pos2(bubble.right() - 8.0, bubble.top() - 16.0), ReplySource::Status, fill, edge) {
-                    Some((true, cell)) => out.status_react = Some((cell.left_bottom(), ReplySource::Status, said)),
-                    Some((false, _)) => out.status_reply = Some((ReplySource::Status, said)),
-                    None => {}
-                }
-            }
-        }
         // Discord: the name's line 91 px under the popout avatar's top (the
         // 140 px header, 8 px, the body's 4 px), 140 in the full profile.
         let name_drop = match kind {
@@ -2298,6 +2262,71 @@ impl RustCord {
                 out.message |= enter;
             }
         });
+
+        // Paint the thought bubble last so it can expand over the card
+        // without moving the profile or changing the popout's anchor.
+        let status = self.custom_status_of(user.id).filter(|(e, t)| e.is_some() || !t.is_empty());
+        if status.is_some() || is_me {
+            let themed = self.theme_colors(user.id, guild).is_some();
+            let inner = slot.min + vec2(inset, inset);
+            // Where Discord puts it, and how wide it may get.
+            let (left, top, widest) = match kind {
+                CardKind::Popout => (inner.x + 105.0, inner.y + BANNER_H - 7.0, 181.0),
+                CardKind::Panel => (inner.x + 109.0, inner.y + BANNER_H - 7.0, 181.0),
+                CardKind::Full => (slot.left() + 172.0, slot.top() + FULL_BANNER_H - 8.0, w - 172.0 - 16.0),
+                CardKind::Account => (av.right() + 14.0, banner.bottom() - 10.0, w - av_size - 46.0),
+            };
+            let hovered = is_me && ui.rect_contains_pointer(Rect::from_min_size(pos2(left, top), vec2(widest, 36.0)));
+            let said = status.as_ref().map(|(_, text)| text.clone());
+            let (emoji, text, color) = match status {
+                Some((e, text)) => (e, text, t.text_normal),
+                None => (None, crate::i18n::tr("Add Status").to_string(), if hovered { t.text_normal } else { t.text_muted }),
+            };
+            // An emoji alone is 32 px; beside text it is 16 px and 4 px away.
+            let emoji_w = match (&emoji, text.is_empty()) {
+                (Some(_), true) => 32.0,
+                (Some(_), false) => 20.0,
+                (None, _) => 0.0,
+            };
+            let job = egui::text::LayoutJob::simple(text, FontId::proportional(14.0), color, (widest - 26.0 - emoji_w).max(40.0));
+            let status_id = ui.make_persistent_id(("status_bubble", user.id.0, kind as u8));
+            let (galley, bubble) = status_bubble_layout(ui, status_id, job, pos2(left, top), widest, emoji_w, !is_me && !user.bot);
+            let content_h = bubble.height() - 18.0;
+            let fill = self.themed_surface(user.id, guild, 0x2c2d32).unwrap_or_else(|| surface_highest(&self.theme));
+            let fill = if hovered && ui.rect_contains_pointer(bubble) { fill.lerp_to_gamma(if t.light { Color32::BLACK } else { Color32::WHITE }, 0.04) } else { fill };
+            // --border-muted, or --border-strong on a profile theme.
+            let edge = Stroke::new(1.0_f32, if themed { crate::style::rgba(150, 150, 159, 112) } else { t.border_subtle });
+            let p = ui.painter();
+            p.add(Shadow { offset: vec2(0.0, 1.0), blur: 4.0, spread: 0.0, color: Color32::from_black_alpha(36) }.as_shape(bubble, Rounding::same(16.0)));
+            p.circle(bubble.min + vec2(2.0, -10.0), 4.5, fill, edge);
+            p.rect(bubble.shrink(0.5), 16.0, fill, edge);
+            // The larger circle merges into the bubble: its fill covers the
+            // bubble's edge, and the bubble's inside covers the rest of it.
+            p.circle(bubble.min + vec2(20.0, 2.0), 9.5, fill, edge);
+            p.rect_filled(bubble.shrink(1.0), 15.0, fill);
+            let (mut x, y) = (bubble.left() + 13.0, bubble.top() + 9.0);
+            if let Some(e) = &emoji {
+                let px = if emoji_w == 32.0 { 32.0 } else { 16.0 };
+                super::paint_contained(ui, Rect::from_min_size(pos2(x, y + (content_h.min(18.0).max(px) - px) / 2.0), vec2(px, px)), egui::Image::new(e.as_str()));
+                x += emoji_w;
+            }
+            ui.painter().galley(pos2(x, y + (content_h - galley.size().y) / 2.0), galley, color);
+            let hit = ui.interact(bubble, status_id, Sense::click());
+            if is_me && hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                out.edit_status = true;
+            }
+            // Someone else's: Discord's React / Reply bar rides the bubble's
+            // top-right corner while the pointer is on either (60 × 30, two
+            // 26 × 24 buttons).
+            if let (false, false, Some(said)) = (is_me, user.bot, said) {
+                let id = egui::Id::new(("status_bar", user.id.0, kind as u8));
+                match interaction_bar(ui, t, id, bubble, pos2(bubble.right() - 8.0, bubble.top() - 16.0), ReplySource::Status, fill, edge) {
+                    Some((true, cell)) => out.status_react = Some((cell.left_bottom(), ReplySource::Status, said)),
+                    Some((false, _)) => out.status_reply = Some((ReplySource::Status, said)),
+                    None => {}
+                }
+            }
+        }
         out
     }
 
@@ -4657,6 +4686,33 @@ mod tests {
         assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(3)))), now), ClearAfter::Hours4);
         assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(5)))), now), ClearAfter::Today);
         assert_eq!(ClearAfter::initial(Some(&status(Some(tomorrow))), now), ClearAfter::Today);
+    }
+
+    #[test]
+    fn status_expands_in_place_until_the_pointer_leaves() {
+        let ctx = egui::Context::default();
+        let frame = |pointer| {
+            let input = egui::RawInput { events: vec![egui::Event::PointerMoved(pointer)], ..Default::default() };
+            let mut result = None;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let job = egui::text::LayoutJob::simple("one\ntwo\nthree\nfour".into(), FontId::proportional(14.0), Color32::WHITE, 135.0);
+                    let (text, rect) = status_bubble_layout(ui, ui.id(), job, pos2(30.0, 40.0), 181.0, 20.0, true);
+                    result = Some((text.rows.len(), text.elided, rect));
+                });
+            });
+            result.unwrap()
+        };
+        let outside = pos2(250.0, 100.0);
+        let compact = frame(outside);
+        assert_eq!((compact.0, compact.1), (2, true));
+        let full = frame(compact.2.center());
+        assert_eq!((full.0, full.1), (4, false));
+        assert_eq!(full.2.min, compact.2.min);
+        assert!(full.2.height() > compact.2.height());
+        assert_eq!(frame(full.2.center_bottom() - vec2(0.0, 4.0)), full);
+        assert_eq!(frame(full.2.right_top() - vec2(20.0, 6.0)), full);
+        assert_eq!(frame(outside), compact);
     }
 
     #[test]
