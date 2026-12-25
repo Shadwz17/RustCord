@@ -3128,6 +3128,9 @@ impl RustCord {
                     r
                 }
             };
+            if ui.rect_contains_pointer(name_rect.intersect(top)) {
+                resp.clone().on_hover_text_at_pointer(&name);
+            }
             // Discord: hovering a DM (or having it open) swaps the pin / badge
             // slot for a small x that closes the DM (it stays in your history).
             let close_slot = Rect::from_center_size(pos2(inner.right() - 16.0, inner.center().y), vec2(24.0, 24.0));
@@ -3183,6 +3186,7 @@ impl RustCord {
             }
             if let Some(sub) = sub {
                 let bottom = text.with_min_y(top.bottom());
+                sub.hover_text(ui, &resp, bottom);
                 sub.fit(ui, bottom.width()).paint(ui, &ui.painter_at(bottom), bottom.left_center(), t.text_muted);
             }
             mention_badge(ui, pos2(inner.right() - 16.0, inner.center().y), mentions);

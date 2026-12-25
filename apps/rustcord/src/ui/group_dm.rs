@@ -149,6 +149,10 @@ impl RustCord {
                 let y = if sub.is_some() { inner.center().y - 8.0 } else { inner.center().y };
                 let galley = painter.layout_no_wrap(name, font, color);
                 let name_w = galley.size().x;
+                let name_area = Rect::from_min_size(pos2(av.right() + 12.0, y - galley.size().y / 2.0), galley.size());
+                if resp.hovered() && ui.rect_contains_pointer(name_area.intersect(inner)) {
+                    resp.clone().on_hover_text_at_pointer(&galley.job.text);
+                }
                 painter.galley(pos2(av.right() + 12.0, y - galley.size().y / 2.0), galley, color);
                 // After the name, as Discord orders them: the server tag,
                 // then the APP tag and the owner's crown.
@@ -167,7 +171,9 @@ impl RustCord {
                     }
                 }
                 if let Some(sub) = &sub {
-                    sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted);
+                    let line = inner.with_min_x(av.right() + 12.0).with_max_x(inner.right() - 4.0).with_min_y(inner.center().y + 1.0);
+                    sub.hover_text(ui, &resp, line);
+                    sub.paint(ui, &painter, pos2(line.left(), inner.center().y + 9.0), t.text_muted);
                 }
                 ui.set_opacity(opacity);
                 if resp.clicked() {

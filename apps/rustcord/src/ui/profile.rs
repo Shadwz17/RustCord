@@ -1428,7 +1428,12 @@ impl RustCord {
                 x += emoji_w;
             }
             ui.painter().galley(pos2(x, y + (content_h - galley.size().y) / 2.0), galley, color);
-            if is_me && ui.interact(bubble, egui::Id::new(("status_bubble", user.id.0, kind as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            let status_id = egui::Id::new(("status_bubble", user.id.0, kind as u8));
+            let hit = ui.interact(bubble, status_id, if is_me { Sense::click() } else { Sense::hover() });
+            if let Some(text) = said.as_ref().filter(|text| !text.is_empty()) {
+                hit.clone().on_hover_text_at_pointer(text);
+            }
+            if is_me && hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 out.edit_status = true;
             }
             // Someone else's: Discord's React / Reply bar rides the bubble's

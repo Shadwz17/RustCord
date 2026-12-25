@@ -2739,6 +2739,16 @@ pub enum SubLine {
 }
 
 impl SubLine {
+    // Use the original text before fitting the painted line to the sidebar.
+    pub fn hover_text(&self, ui: &Ui, row: &egui::Response, area: Rect) {
+        if row.hovered() && ui.rect_contains_pointer(area) {
+            let text = self.to_string();
+            if !text.is_empty() {
+                row.clone().on_hover_text_at_pointer(text);
+            }
+        }
+    }
+
     pub fn of(p: &discord::model::Presence) -> Option<SubLine> {
         let (activity, more) = Self::first_activity(&p.activities);
         let custom = p.custom_status().and_then(|cs| {
@@ -3915,6 +3925,34 @@ mod own_sub_line_tests {
                 assert!(cut.starts_with("be right") && cut.ends_with('…'), "{cut}");
             });
         });
+    }
+
+    #[test]
+    fn hovering_the_status_reveals_the_whole_line_only_in_its_band() {
+        use eframe::egui;
+        let ctx = egui::Context::default();
+        let status = "be right back, getting something to eat";
+        let line = SubLine::Status { activity: None, more: 0, custom: Some((None, status.into())) };
+        let frame = |time: f64, y: f32| {
+            let input = egui::RawInput {
+                time: Some(time),
+                events: vec![egui::Event::PointerMoved(egui::pos2(32.0, y))],
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (rect, row) = ui.allocate_exact_size(egui::vec2(100.0, 44.0), egui::Sense::click());
+                    line.hover_text(ui, &row, rect.with_min_y(rect.center().y));
+                });
+            });
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == status))
+        };
+        // Allow for hit testing, the hover delay and tooltip sizing.
+        for i in 0..5 {
+            frame(i as f64, 40.0);
+        }
+        assert!(frame(5.0, 40.0));
+        assert!(!frame(6.0, 16.0));
     }
 
     /// A screen reader hears what the line shows: the activity, then the

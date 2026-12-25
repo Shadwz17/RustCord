@@ -156,6 +156,10 @@ impl RustCord {
                         let room = inner.right() - 4.0 - (av.right() + 12.0) - after;
                         let galley = super::media_viewer::elided(ui, &name, font, color, room.max(24.0));
                         let name_w = galley.size().x;
+                        let name_area = Rect::from_min_size(pos2(av.right() + 12.0, y - galley.size().y / 2.0), galley.size());
+                        if resp.hovered() && ui.rect_contains_pointer(name_area.intersect(inner)) {
+                            resp.clone().on_hover_text_at_pointer(&name);
+                        }
                         let name_pos = pos2(av.right() + 12.0, y - galley.size().y / 2.0);
                         // A gradient role colour slides and glows while the row is hovered, as in Discord.
                         let gradient = if super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) == 0 { self.store.role_gradient(Some(gid), member_roles) } else { None };
@@ -198,7 +202,9 @@ impl RustCord {
                             super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
                         }
                         if let Some(sub) = &sub {
-                            sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted);
+                            let line = inner.with_min_x(av.right() + 12.0).with_max_x(inner.right() - 4.0).with_min_y(inner.center().y + 1.0);
+                            sub.hover_text(ui, &resp, line);
+                            sub.paint(ui, &painter, pos2(line.left(), inner.center().y + 9.0), t.text_muted);
                         }
                         ui.set_opacity(opacity);
                         if resp.clicked() {
