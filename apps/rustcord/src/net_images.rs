@@ -555,10 +555,35 @@ impl TextureLoader for LruTextures {
     }
 }
 
+// Animated files share the overall download budget. Limit them before
+// joining the common queue so two still pictures can always get through
+// a backlog of animations, including the first frames of animated avatars.
+struct DownloadSlots {
+    all: tokio::sync::Semaphore,
+    animations: tokio::sync::Semaphore,
+}
+
+impl DownloadSlots {
+    fn new() -> Self {
+        Self {
+            all: tokio::sync::Semaphore::new(MAX_CONCURRENT),
+            animations: tokio::sync::Semaphore::new(MAX_CONCURRENT - 2),
+        }
+    }
+
+    async fn acquire(&self, url: &str) -> (tokio::sync::SemaphorePermit<'_>, Option<tokio::sync::SemaphorePermit<'_>>) {
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        let animated = path.ends_with(".gif") || path.ends_with(".mp4") || path.ends_with(".webm")
+            || (path.contains("/avatar-decoration-presets/") && query.split('&').any(|p| p == "passthrough=true"));
+        let animation = if animated { Some(self.animations.acquire().await.expect("animation slots")) } else { None };
+        (self.all.acquire().await.expect("download slots"), animation)
+    }
+}
+
 pub struct NetImages {
     client: reqwest::Client,
     runtime: tokio::runtime::Runtime,
-    permits: Arc<tokio::sync::Semaphore>,
+    permits: Arc<DownloadSlots>,
     cache: Arc<Mutex<HashMap<String, Entry>>>,
     /// On-disk copies of downloaded images (avatars, icons, emoji…), so the
     /// next launch shows them without downloading.
@@ -897,7 +922,7 @@ impl NetImages {
         ctx.add_bytes_loader(Arc::new(Self {
             client,
             runtime,
-            permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT)),
+            permits: Arc::new(DownloadSlots::new()),
             cache,
             disk,
             last_sweep: Mutex::new(Instant::now()),
@@ -948,7 +973,7 @@ impl BytesLoader for NetImages {
                     return;
                 }
             }
-            let _permit = permits.acquire_owned().await;
+            let _permit = permits.acquire(&url).await;
             // Forgotten while it waited its turn (its popout closed, the
             // memory flush): nothing to fetch it for.
             if !cache.lock().is_ok_and(|c| matches!(c.get(&url), Some(Entry::Pending))) {
@@ -1063,6 +1088,28 @@ impl BytesLoader for NetImages {
 #[cfg(test)]
 mod decode_order_tests {
     use super::*;
+
+    #[test]
+    fn animations_leave_room_for_stills_within_the_download_limit() {
+        tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
+            let slots = DownloadSlots::new();
+            let mut busy = Vec::new();
+            for _ in 0..MAX_CONCURRENT - 2 {
+                busy.push(slots.acquire("https://example.org/avatar.gif?size=64").await);
+            }
+            let timeout = Duration::from_millis(100);
+            let next = slots.acquire("https://example.org/avatar-decoration-presets/a.png?size=96&passthrough=true");
+            tokio::pin!(next);
+            assert!(tokio::time::timeout(Duration::ZERO, &mut next).await.is_err());
+            for url in ["https://example.org/avatar.png", "https://example.org/photo.jpg"] {
+                busy.push(tokio::time::timeout(timeout, slots.acquire(url)).await.unwrap());
+            }
+            assert_eq!(slots.all.available_permits(), 0);
+            drop(busy.remove(0));
+            let _animation = tokio::time::timeout(timeout, next).await.unwrap();
+            assert_eq!(slots.all.available_permits(), 0);
+        });
+    }
 
     #[test]
     fn the_smallest_picture_is_decoded_first() {
