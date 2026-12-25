@@ -3118,16 +3118,22 @@ impl RustCord {
             let tag_w = tag.as_ref().map_or(0.0, |(label, badge)| super::tag_chip_width(&painter, label, badge.is_some()));
             let (name_w, show_tag) = dm_name_space(top.width(), tag_w);
             let wrap = egui::text::TextWrapping::truncate_at_width(name_w);
-            let name_rect = match recipient {
-                Some(u) => super::paint_styled_name_in(&painter, (name_pos, Align2::LEFT_CENTER), &name, name_font, u, fg, wrap),
-                None => {
-                    let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), name_font, fg);
-                    job.wrap = wrap;
-                    let galley = painter.layout_job(job);
-                    let r = Align2::LEFT_CENTER.anchor_size(name_pos, galley.size());
-                    painter.galley(r.min, galley, fg);
-                    r
-                }
+            let name_rect = if let Some(u) = recipient.filter(|_| resp.hovered()) {
+                super::paint_styled_name_in(&painter, (name_pos, Align2::LEFT_CENTER), &name, name_font, u, fg, wrap)
+            } else {
+                // Keep the same font and letter spacing at rest so enabling
+                // the shadow on hover doesn't move the server tag.
+                let mut job = if let Some(u) = recipient {
+                    let font = super::name_font(u, name_font);
+                    super::name_job(&name, &font, super::name_spacing(u, font.size), &wrap, |_, _| fg)
+                } else {
+                    egui::text::LayoutJob::simple_singleline(name.clone(), name_font, fg)
+                };
+                job.wrap = wrap;
+                let galley = painter.layout_job(job);
+                let r = Align2::LEFT_CENTER.anchor_size(name_pos, galley.size());
+                painter.galley(r.min, galley, fg);
+                r
             };
             if ui.rect_contains_pointer(name_rect.intersect(top)) {
                 resp.clone().on_hover_text_at_pointer(&name);
