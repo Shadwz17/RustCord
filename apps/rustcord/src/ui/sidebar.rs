@@ -3062,8 +3062,9 @@ impl RustCord {
             } else {
                 Color32::TRANSPARENT
             };
-            // Nameplate under everything; filled in once the name's width is known.
-            let plate_slot = ui.painter().add(egui::Shape::Noop);
+            // Only the hovered DM shows its nameplate. Reserve its layer
+            // before the text, without loading artwork for idle rows.
+            let plate_slot = recipient.filter(|_| resp.hovered()).map(|u| (u, ui.painter().add(egui::Shape::Noop)));
             ui.painter().rect_filled(inner, 8.0, bg);
             let av = Rect::from_center_size(pos2(inner.left() + 24.0, inner.center().y), vec2(32.0, 32.0));
             // Animated avatars and decorations play while the row is hovered.
@@ -3178,16 +3179,17 @@ impl RustCord {
                         }
                     }
                 }
-                // Keep the artwork out of the action slot, including when
-                // a pin turns into a close button on hover.
-                let plate = dm_plate(inner, right_pad);
-                let shapes = super::nameplate_shapes(ui, plate, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
-                ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
             }
             if let Some(sub) = sub {
                 let bottom = text.with_min_y(top.bottom());
                 sub.hover_text(ui, &resp, bottom);
-                sub.fit(ui, bottom.width()).paint(ui, &ui.painter_at(bottom), bottom.left_center(), t.text_muted);
+                let end = sub.fit(ui, bottom.width()).paint_to_edge(ui, &ui.painter_at(bottom), bottom.left_center(), t.text_muted);
+                right_edge = right_edge.max(end);
+            }
+            if let Some((u, plate_slot)) = plate_slot {
+                let plate = dm_plate(inner, right_pad);
+                let shapes = super::nameplate_shapes(ui, plate, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
+                ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
             }
             mention_badge(ui, pos2(inner.right() - 16.0, inner.center().y), mentions);
             if resp.hovered() && !selected {

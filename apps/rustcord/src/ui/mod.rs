@@ -2384,8 +2384,7 @@ fn strip_mesh(
 /// A user's nameplate (shop cosmetic) behind `rect`, the way Discord draws
 /// it: a horizontal tint in the nameplate's palette colour, and the picture
 /// fitted to the row's height on the right at the placement's opacity. In
-/// lists the whole plate is faded to 30 % behind the name (`name_right`) and
-/// comes in fully 50 px after it.
+/// DMs the artwork is faded behind both lines while the row is hovered.
 pub fn paint_nameplate(ui: &Ui, rect: Rect, rounding: f32, user: &discord::model::User, place: Plate, hovered: bool, selected: bool, name_right: Option<f32>) {
     for s in nameplate_shapes(ui, rect, rounding, user, place, hovered, selected, name_right) {
         ui.painter().add(s);
@@ -2403,7 +2402,7 @@ pub fn nameplate_shapes(ui: &Ui, rect: Rect, rounding: f32, user: &discord::mode
     let tint = user.nameplate_color().map(rgb);
     let a = |hex: u8| hex as f32 / 255.0;
     let with_alpha = |c: Color32, alpha: f32| crate::style::rgba(c.r(), c.g(), c.b(), (alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
-    // The list fade: 0.3 behind the name, 1 from 50 px after it.
+    // The DM tint fades from 30% under the text to full strength.
     // (Discord's member list shows the plate unfaded.)
     let mask_x = name_right.filter(|_| place == Plate::Channel).map(|r| r - 5.0);
     let mask = |x: f32| match (place, mask_x) {
@@ -2442,8 +2441,8 @@ pub fn nameplate_shapes(ui: &Ui, rect: Rect, rounding: f32, user: &discord::mode
     // The picture: full height, right-aligned, keeping its proportions.
     let opacity = match place {
         Plate::Account => 0.4,
-        _ if selected => 0.9,
         Plate::Channel if hovered => 0.4,
+        _ if selected => 0.9,
         _ => 0.6,
     };
     if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), rect.size()) {
@@ -2455,6 +2454,8 @@ pub fn nameplate_shapes(ui: &Ui, rect: Rect, rounding: f32, user: &discord::mode
             stops.push(shown.left());
             let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             // Cut the rounded outline to the picture's columns.
+            // A long name can fill the row. Keep a faint version of the
+            // picture underneath it while hovered, with the controls clear.
             let mesh = strip_mesh(rect, rounding, &stops, |x| Color32::WHITE.gamma_multiply(opacity * mask(x)), Some((texture.id, img, full)));
             let keep = shown.left() - 0.01;
             let mut kept = egui::Mesh::with_texture(texture.id);
@@ -2852,6 +2853,11 @@ impl SubLine {
 
     /// Paint it with its left edge at `pos` (vertically centred on `pos.y`).
     pub fn paint(&self, ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, color: Color32) {
+        self.paint_to_edge(ui, painter, pos, color);
+    }
+
+    /// Return the right edge so the nameplate can fade in past both lines.
+    fn paint_to_edge(&self, ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, color: Color32) -> f32 {
         // body-xs: 12 px; pieces 4 px apart.
         let font = crate::style::medium(12.0);
         match self {
@@ -2880,12 +2886,11 @@ impl SubLine {
                         paint_line_emoji(ui, painter, url, pos2(x + 7.0, pos.y));
                         x += 18.0;
                     }
-                    painter.text(pos2(x, pos.y), Align2::LEFT_CENTER, text, font, color);
+                    x = painter.text(pos2(x, pos.y), Align2::LEFT_CENTER, text, font, color).right();
                 }
+                x
             }
-            SubLine::Text(text) => {
-                painter.text(pos, Align2::LEFT_CENTER, text, font, color);
-            }
+            SubLine::Text(text) => painter.text(pos, Align2::LEFT_CENTER, text, font, color).right(),
         }
     }
 }
