@@ -22,6 +22,14 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame,
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Near the viewport, chat lays out whole messages to keep scrolling stable.
+/// Asking for an animation frame also keeps the decoder alive and schedules
+/// a repaint, even if the painter would clip every pixel.
+fn visible_media_slot(ui: &mut Ui, size: Vec2) -> Option<(Rect, Response)> {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    ui.is_rect_visible(rect).then_some((rect, response))
+}
+
 /// Discord's `.gridContainer` limit; the card adds its 4 + 1 px borders.
 const GRID_W: f32 = 516.0;
 /// `revealed` keys for spoilered embeds: this + the embed's index.
@@ -434,7 +442,7 @@ impl RustCord {
             let Some(media) = parts.video.or(parts.image).or(parts.thumbnail) else { return };
             let (dw, dh) = dims(media, (400.0, 300.0));
             let (w, h) = fit(dw, dh, max_w, max_h);
-            let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+            let Some((rect, resp)) = visible_media_slot(ui, vec2(w, h)) else { return };
             ui.painter().rect_filled(rect, 8.0, spoiler_colors(&self.theme).0);
             if let Some(still) = parts.poster.clone().or_else(|| parts.image.map(media_url)).filter(|u| u.contains("discordapp.")) {
                 egui::Image::new(blurred(&still)).rounding(8.0).paint_at(ui, rect);
@@ -449,6 +457,7 @@ impl RustCord {
             let Some(media) = e.thumbnail.as_ref().or(e.image.as_ref()).or(e.video.as_ref()) else { return };
             let (dw, dh) = dims(media, (400.0, 300.0));
             let (w, h) = fit(dw, dh, max_w, max_h);
+            let Some((rect, r)) = visible_media_slot(ui, vec2(w, h)) else { return };
             let still = media_sized(ui, media, w, h);
             // GIF embeds are looping MP4 clips: play the decoded frames
             // (still thumbnail until they're ready). Real GIFs play as GIFs.
@@ -457,7 +466,6 @@ impl RustCord {
             // to fetch and decode, for a picture the clip replaces a moment
             // later. It plays only if the clip can't.
             let video = e.video_url();
-            let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
             let url = match video.as_deref() {
                 Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
                 _ => super::animated_or_still(ui, rect, e.gif_url().as_deref(), &still),
@@ -628,6 +636,9 @@ impl RustCord {
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().rect_filled(rect, rounding, Color32::BLACK);
         let player = self.video_player.as_ref().filter(|p| p.url == url);
+        if player.is_none() && !ui.is_rect_visible(rect) {
+            return rect;
+        }
         // Nothing but the black box to show yet?
         let mut bare = true;
         match player.and_then(|p| p.texture.as_ref()) {
@@ -1131,6 +1142,9 @@ impl RustCord {
             _ => vec![cell(left, 0, 2), cell(right, 0, 2), cell(left, 1, 2), cell(right, 1, 2)],
         };
         for (i, (img, r)) in images.iter().zip(cells).enumerate() {
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
             let near = |a: f32, b: f32| (a - b).abs() < 0.5;
             let c = |on: bool| if on { 4.0 } else { 0.0 };
             let rounding = Rounding {
@@ -1277,8 +1291,8 @@ impl RustCord {
                         self.covered_box(ui, vec2(85.0, 85.0), 8.0, &sens, false, actions);
                         return;
                     }
+                    let Some((rect, r)) = visible_media_slot(ui, vec2(85.0, 85.0)) else { return };
                     let url = media.best_url();
-                    let (rect, r) = ui.allocate_exact_size(vec2(85.0, 85.0), Sense::click());
                     egui::Image::new(super::chat_anim(ui, rect, &url)).rounding(8.0).paint_at(ui, rect);
                     super::note_media(ui, &r, &url, &media.url);
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1783,6 +1797,23 @@ pub(super) fn media_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipped_media_keeps_its_space_and_one_visible_pixel_is_enough() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let size = vec2(120.0, 80.0);
+                let top = ui.cursor().min;
+                ui.set_clip_rect(Rect::from_min_size(top, vec2(120.0, 1.0)));
+                let (first, _) = visible_media_slot(ui, size).unwrap();
+                assert_eq!(first.size(), size);
+                let before = ui.cursor().top();
+                assert!(visible_media_slot(ui, size).is_none());
+                assert_eq!(ui.cursor().top() - before, size.y + ui.spacing().item_spacing.y);
+            });
+        });
+    }
 
     #[test]
     fn the_colour_bar_covers_the_outline_beside_it() {

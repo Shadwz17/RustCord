@@ -1307,15 +1307,19 @@ fn game_chip(ui: &mut Ui, t: &crate::style::Theme, name: &str, icon: Option<Stri
 /// line without making it taller, so the widget is only as tall as the text
 /// and the picture overhangs it; jumbo emoji (emoji-only messages) take
 /// their full size.
-fn inline_emoji(ui: &mut Ui, url: String, text_size: f32, emoji_size: f32) -> Response {
-    if emoji_size > text_size * 1.5 {
-        let (rect, resp) = ui.allocate_exact_size(vec2(emoji_size, emoji_size), Sense::click());
-        super::paint_contained(ui, rect, egui::Image::new(url));
-        return resp;
+fn inline_emoji(ui: &mut Ui, url: impl FnOnce() -> String, text_size: f32, emoji_size: f32) -> Response {
+    // Resolving an animated emoji's URL requests the next repaint. Only
+    // request it once we know that the picture (including overhang) is visible.
+    let height = if emoji_size > text_size * 1.5 {
+        emoji_size
+    } else {
+        ui.fonts(|f| f.row_height(&FontId::proportional(text_size))).min(emoji_size)
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(emoji_size, height), Sense::click());
+    let image = Rect::from_center_size(rect.center(), vec2(emoji_size, emoji_size));
+    if ui.is_rect_visible(image) {
+        super::paint_contained(ui, image, egui::Image::new(url()));
     }
-    let row_h = ui.fonts(|f| f.row_height(&FontId::proportional(text_size)));
-    let (rect, resp) = ui.allocate_exact_size(vec2(emoji_size, row_h.min(emoji_size)), Sense::click());
-    super::paint_contained(ui, Rect::from_center_size(rect.center(), vec2(emoji_size, emoji_size)), egui::Image::new(url));
     resp
 }
 
@@ -4598,11 +4602,13 @@ impl RustCord {
         }
         ui.painter().rect(rect, 8.0, fill.gamma_multiply(p.pill), Stroke::new(1.0_f32, border.gamma_multiply(p.pill)));
         let icon = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(20.0, 20.0));
-        let tint = Color32::WHITE.gamma_multiply(p.emoji);
-        match (r.emoji.id, r.emoji.name.as_deref()) {
-            (Some(id), _) => super::paint_contained(ui, icon, egui::Image::new(super::emoji_img(id, r.emoji.animated, 48)).tint(tint)),
-            (None, Some(name)) => egui::Image::new(twemoji_url(name)).tint(tint).paint_at(ui, icon),
-            _ => {}
+        if ui.is_rect_visible(icon) {
+            let tint = Color32::WHITE.gamma_multiply(p.emoji);
+            match (r.emoji.id, r.emoji.name.as_deref()) {
+                (Some(id), _) => super::paint_contained(ui, icon, egui::Image::new(super::emoji_img(id, r.emoji.animated, 48)).tint(tint)),
+                (None, Some(name)) => egui::Image::new(twemoji_url(name)).tint(tint).paint_at(ui, icon),
+                _ => {}
+            }
         }
         let text_pos = pos2(icon.right() + 6.0, rect.center().y - galley.size().y / 2.0);
         // (Cut to the pill while it widens for the count.)
@@ -6629,7 +6635,7 @@ impl RustCord {
                         }
                     }
                     Inline::Emoji { name, id, animated } => {
-                        let url = super::emoji_img(*id, *animated, 96);
+                        let url = || super::emoji_img(*id, *animated, 96);
                         let fake = self.fake_nitro_text.borrow().as_ref().is_some_and(|f| f.faked.contains(id));
                         let tip = if fake { format!(":{name}:\n{}", crate::i18n::tr(super::fake_nitro::EMOJI_NOTICE)) } else { format!(":{name}:") };
                         let r = inline_emoji(ui, url, size, emoji_size).on_hover_text(tip);
@@ -6645,7 +6651,7 @@ impl RustCord {
                                 actions.push(UiAction::Reveal(m.id, k));
                             }
                         } else {
-                            let r = inline_emoji(ui, twemoji_url(seq), size, emoji_size);
+                            let r = inline_emoji(ui, || twemoji_url(seq), size, emoji_size);
                             self.emoji_clickable(&r, super::emoji_popout::Clicked::Unicode(seq.clone()), m.id, actions);
                         }
                     }
@@ -8501,6 +8507,25 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clipped_emoji_does_not_request_an_animation_frame() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut requests = 0;
+                let mut url = || {
+                    requests += 1;
+                    "bytes://emoji".to_string()
+                };
+                ui.set_clip_rect(Rect::from_min_size(ui.cursor().min, vec2(100.0, 1.0)));
+                inline_emoji(ui, &mut url, 16.0, 22.0);
+                inline_emoji(ui, &mut url, 16.0, 22.0);
+                inline_emoji(ui, &mut url, 16.0, 48.0);
+                assert_eq!(requests, 1);
+            });
+        });
+    }
 
     #[test]
     fn only_warm_rows_approaching_the_view() {
