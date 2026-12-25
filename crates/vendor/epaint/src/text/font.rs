@@ -795,6 +795,11 @@ impl Font {
         }
 
         let font_index_glyph_info = self.glyph_info_no_cache_or_fallback(c);
+        #[cfg(target_os = "macos")]
+        let font_index_glyph_info = font_index_glyph_info.or_else(|| {
+            let index = self.system_font(c)?;
+            Some((index, self.fonts[index].glyph_info(c)?))
+        });
         let font_index_glyph_info = font_index_glyph_info.unwrap_or(self.replacement_glyph);
         self.glyph_info_cache.insert(c, font_index_glyph_info);
         font_index_glyph_info
@@ -816,6 +821,38 @@ impl Font {
         } else {
             self.row_height
         }
+    }
+
+    // Keep the chosen face behind the configured fonts. Subsequent letters
+    // from the same script then use the ordinary fast path at this size.
+    #[cfg(target_os = "macos")]
+    fn system_font(&mut self, c: char) -> Option<usize> {
+        use ab_glyph::Font as _;
+        let first = self.fonts.first()?;
+        let data = super::SYSTEM_FALLBACK.get()?(c)?;
+        let index = data.index;
+        let em = first.scale_in_pixels * first.ab_glyph_font.units_per_em()? / first.ab_glyph_font.height_unscaled();
+        let (face, hinting) = match data.font {
+            std::borrow::Cow::Borrowed(bytes) => (
+                ab_glyph::FontArc::from(ab_glyph::FontRef::try_from_slice_and_index(bytes, index).ok()?),
+                Some((bytes, index, em)),
+            ),
+            std::borrow::Cow::Owned(bytes) => (
+                ab_glyph::FontArc::from(ab_glyph::FontVec::try_from_vec_and_index(bytes, index).ok()?),
+                None,
+            ),
+        };
+        let scale = em * face.height_unscaled() / face.units_per_em()?;
+        if !scale.is_finite() || scale <= 0.0 || face.glyph_id(c).0 == 0 {
+            return None;
+        }
+        let font = FontImpl::new(
+            first.atlas.clone(), self.pixels_per_point, format!("system-{}", self.fonts.len()),
+            face, index, None, scale, FontTweak::default(), hinting, None,
+        );
+        self.characters = None;
+        self.fonts.push(Arc::new(font));
+        Some(self.fonts.len() - 1)
     }
 
     fn glyph_info_no_cache_or_fallback(&mut self, c: char) -> Option<(FontIndex, GlyphInfo)> {

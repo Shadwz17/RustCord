@@ -344,7 +344,7 @@ fn next_is_combining_mark(text: &str, after: usize) -> bool {
 /// call for, as in a browser. Returns where the run ends in the job's text,
 /// or `None` when no font draws its first letter.
 fn layout_shaped_run(
-    font: &Font,
+    font: &mut Font,
     job: &LayoutJob,
     section_index: u32,
     start: usize,
@@ -354,6 +354,12 @@ fn layout_shaped_run(
 ) -> Option<usize> {
     let text = job.text.as_str();
     let first = text[start..].chars().next()?;
+    // Shaping bypasses ordinary glyph lookup. Resolve a missing font
+    // before shaping so even the first word uses joined letter forms.
+    #[cfg(target_os = "macos")]
+    if font.font_impl_for(first).is_none() {
+        font.has_glyph(first);
+    }
     let font_impl = font.font_impl_for(first)?;
     let ltr = is_brahmic(first);
     let sections = &job.sections;
@@ -393,7 +399,7 @@ fn layout_shaped_run(
 /// a byte of the job's text, in section `section_index`. Returns where the
 /// cluster ends in the job's text, or `None` when no one font draws all of it.
 fn layout_combining_cluster(
-    font: &Font,
+    font: &mut Font,
     job: &LayoutJob,
     section_index: u32,
     start: usize,
@@ -409,6 +415,10 @@ fn layout_combining_cluster(
         .char_indices()
         .find(|&(_, c)| !is_combining_mark(c))
         .map_or(text.len(), |(i, _)| after_base + i);
+    #[cfg(target_os = "macos")]
+    if font.font_impl_for_all(&text[start..end]).is_none() {
+        font.has_glyphs(&text[start..end]);
+    }
     let font_impl = font.font_impl_for_all(&text[start..end])?;
     let clusters = font_impl.shape_run(&text[start..end], "", "")?;
     let ltr = !(base >= '\u{590}' && matches!(unicode_bidi::bidi_class(base), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL));

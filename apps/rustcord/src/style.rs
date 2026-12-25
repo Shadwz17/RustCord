@@ -1428,6 +1428,9 @@ fn face_named(data: &[u8], family: &str) -> Option<u32> {
     })
 }
 
+#[cfg(target_os = "macos")]
+mod mac_fallback;
+
 /// The system fonts that fill in what gg sans lacks: (key, file, asked
 /// before the others). On Windows, files in its font folder.
 const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
@@ -1542,6 +1545,8 @@ fn add_display_font(fonts: &mut FontDefinitions, key: String, font: Option<FontD
 
 /// RustCord's fonts, with the theme's in front, for an interface language.
 fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions {
+    #[cfg(target_os = "macos")]
+    egui::epaint::text::set_system_fallback(mac_fallback::resolve);
     let mut fonts = FontDefinitions::default();
     // gg sans, or RustCord's own font, first; Segoe UI fills in anything it
     // lacks (other scripts, symbols).
@@ -2195,6 +2200,25 @@ mod tests {
         }
         let missing: String = chars.chars().filter(|c| !ctx.fonts(|f| f.has_glyph(&FontId::proportional(16.0), *c))).collect();
         assert!(missing.is_empty(), "no font for {missing}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_draws_decorative_letters_in_tags_channels_and_headings() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(super::font_definitions(&Default::default(), None));
+        let _ = ctx.run(Default::default(), |_| {});
+        let symbols = "ᶻz𐰁ᨐᵉᵒʷ✧ᐟ𐙚𓂃𓈒𓏸ᰔ꩜꒷꒦ᡣ𐭩ෆ⭑𖦹";
+        let heading = FontId::new(16.0, FontFamily::Name(super::GINTO_BOLD.into()));
+        for font in [FontId::proportional(14.0), super::bold_font(11.0), super::medium(16.0), super::bold_font(16.0), heading] {
+            let line = ctx.fonts(|f| f.layout_no_wrap(symbols.into(), font.clone(), super::Color32::WHITE));
+            for glyph in &line.rows[0].glyphs {
+                assert!(!glyph.uv_rect.is_nothing(), "{font:?} drew no ink for {}", glyph.chr);
+            }
+            let missing: String = symbols.chars().filter(|c| !ctx.fonts(|f| f.has_glyph(&font, *c))).collect();
+            assert!(missing.is_empty(), "{font:?} has no font for {missing}");
+            assert!(!ctx.fonts(|f| f.has_glyph(&font, '\u{10ffff}')), "LastResort must not count as a glyph");
+        }
     }
 
     /// Thai letters, vowels, tone marks and digits have a font on a Mac,

@@ -2,6 +2,17 @@
 
 pub mod cursor;
 mod font;
+
+/// RustCord: consult the system only when the configured fonts lack a character.
+/// Called under the font lock, so the resolver must not call back into egui.
+#[cfg(target_os = "macos")]
+pub fn set_system_fallback(resolve: fn(char) -> Option<FontData>) {
+    let _ = SYSTEM_FALLBACK.set(resolve);
+}
+
+#[cfg(target_os = "macos")]
+static SYSTEM_FALLBACK: std::sync::OnceLock<fn(char) -> Option<FontData>> = std::sync::OnceLock::new();
+
 mod fonts;
 pub mod hinted;
 mod text_layout;
