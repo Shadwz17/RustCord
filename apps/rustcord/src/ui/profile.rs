@@ -1495,7 +1495,7 @@ impl RustCord {
                     ui.put(name_rect, TextEdit::singleline(&mut e.draft.name).id(name_id).font(name_font).hint_text(hint).char_limit(32).margin(Margin::ZERO)).rect
                 }
                 _ if kind == CardKind::Panel => {
-                    let drawn = super::paint_styled_name_in(ui.painter(), (name_rect.min, Align2::LEFT_TOP), &display, name_font, &user, t.header_primary, name_rect.width());
+                    let drawn = super::paint_styled_name_in(ui.painter(), (name_rect.min, Align2::LEFT_TOP), &display, name_font, &user, t.header_primary, egui::text::TextWrapping::wrap_at_width(name_rect.width()));
                     ui.add_space((drawn.height() - name_h).max(0.0));
                     drawn
                 }

@@ -3045,10 +3045,16 @@ impl RustCord {
             };
             let tag = recipient.and_then(|u| u.server_tag());
 
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());
+            // Keep the decoration and presence ring inside the plate, with a
+            // separate gutter so taller rows don't just enlarge the artwork.
+            let height = super::dense(44.0).max(42.0) + DM_GUTTER;
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             super::a11y(&resp, egui::WidgetType::Button, &name);
-            let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+            let inner = rect.shrink2(vec2(8.0, DM_GUTTER * 0.5));
             let bg = if selected {
                 t.bg_selected
             } else if resp.hovered() {
@@ -3091,22 +3097,36 @@ impl RustCord {
             let wave_w = if wave { 24.0 + 14.0 * 1.15 + 2.0 + ui.painter().layout_no_wrap(format!("  {}", crate::i18n::tr("Wave")), crate::style::medium(14.0), Color32::WHITE).size().x } else { 0.0 };
             let right_pad = if wave {
                 5.0 + wave_w + 4.0
-            } else if mentions > 0 || is_pinned || selected || resp.hovered() {
-                30.0
+            } else if mentions > 0 {
+                36.0
+            } else if is_pinned || selected || ui.rect_contains_pointer(rect) {
+                DM_ACTION_WIDTH
             } else {
                 4.0
             };
-            let painter = ui.painter_at(inner.with_max_x(inner.right() - right_pad));
+            let text = inner.with_min_x(inner.left() + 52.0).with_max_x(inner.right() - right_pad);
+            let top = if sub.is_some() { text.with_max_y(text.center().y + 2.0) } else { text };
+            let painter = ui.painter_at(top);
             let name_font = if unread {
                 bold_font(16.0)
             } else {
                 crate::style::medium(16.0)
             };
-            let name_y = if sub.is_some() { inner.center().y - 7.0 } else { inner.center().y };
-            let name_pos = pos2(inner.left() + 52.0, name_y);
+            let name_y = top.center().y;
+            let name_pos = top.left_center();
+            let tag_w = tag.as_ref().map_or(0.0, |(label, badge)| super::tag_chip_width(&painter, label, badge.is_some()));
+            let (name_w, show_tag) = dm_name_space(top.width(), tag_w);
+            let wrap = egui::text::TextWrapping::truncate_at_width(name_w);
             let name_rect = match recipient {
-                Some(u) => super::paint_styled_name(&painter, name_pos, Align2::LEFT_CENTER, &name, name_font, u, fg),
-                None => painter.text(name_pos, Align2::LEFT_CENTER, &name, name_font, fg),
+                Some(u) => super::paint_styled_name_in(&painter, (name_pos, Align2::LEFT_CENTER), &name, name_font, u, fg, wrap),
+                None => {
+                    let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), name_font, fg);
+                    job.wrap = wrap;
+                    let galley = painter.layout_job(job);
+                    let r = Align2::LEFT_CENTER.anchor_size(name_pos, galley.size());
+                    painter.galley(r.min, galley, fg);
+                    r
+                }
             };
             // Discord: hovering a DM (or having it open) swaps the pin / badge
             // slot for a small x that closes the DM (it stays in your history).
@@ -3142,7 +3162,7 @@ impl RustCord {
             if let Some(right) = recipient.filter(|u| u.system).and_then(|u| super::paint_bot_badge(&painter, x, name_y, u, t)) {
                 (x, right_edge) = (right + 4.0, right);
             }
-            if let Some((tag, badge)) = &tag {
+            if let Some((tag, badge)) = tag.as_ref().filter(|_| show_tag && x + tag_w <= top.right()) {
                 right_edge = x + super::paint_tag_chip(ui, &painter, x, name_y, tag, badge.as_deref(), t);
             }
             // Rencord's PlatformIndicators after the name and its tag.
@@ -3155,11 +3175,15 @@ impl RustCord {
                         }
                     }
                 }
-                let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
+                // Keep the artwork out of the action slot, including when
+                // a pin turns into a close button on hover.
+                let plate = dm_plate(inner, right_pad);
+                let shapes = super::nameplate_shapes(ui, plate, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
                 ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
             }
-            if let Some(sub) = &sub {
-                sub.paint(ui, &painter, pos2(inner.left() + 52.0, inner.center().y + 9.0), t.text_muted);
+            if let Some(sub) = sub {
+                let bottom = text.with_min_y(top.bottom());
+                sub.fit(ui, bottom.width()).paint(ui, &ui.painter_at(bottom), bottom.left_center(), t.text_muted);
             }
             mention_badge(ui, pos2(inner.right() - 16.0, inner.center().y), mentions);
             if resp.hovered() && !selected {
@@ -3673,6 +3697,40 @@ fn account_line_slide(p: f32) -> (f32, f32) {
     // Discord's `hoverRoll`: translate3d(0, ±107%, 0) of the 16 px line.
     const TRAVEL: f32 = 16.0 * 1.07;
     (-p * TRAVEL, (1.0 - p) * TRAVEL)
+}
+
+const DM_GUTTER: f32 = 6.0;
+
+const DM_ACTION_WIDTH: f32 = 30.0;
+
+fn dm_plate(inner: Rect, right_pad: f32) -> Rect {
+    // Reserve the same space at rest so the picture stays still on hover.
+    inner.with_max_x((inner.right() - right_pad.max(DM_ACTION_WIDTH)).max(inner.left()))
+}
+
+#[test]
+fn dm_artwork_clears_the_action_slot() {
+    let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(287.0, 44.0));
+    let action = Rect::from_center_size(pos2(row.right() - 16.0, row.center().y), vec2(24.0, 24.0));
+    assert!(!dm_plate(row, 30.0).intersects(action));
+    assert_eq!(dm_plate(row, 4.0), dm_plate(row, DM_ACTION_WIDTH));
+    assert_eq!(dm_plate(row, 300.0).width(), 0.0);
+}
+
+// Keep a whole tag and its gap, unless that would leave less than three
+// letters of the name. Allow a little room for the styled name's outline.
+fn dm_name_space(width: f32, tag: f32) -> (f32, bool) {
+    let available = (width - 2.0).max(0.0);
+    let with_tag = available - tag - 6.0;
+    if tag > 0.0 && with_tag >= 48.0 { (with_tag, true) } else { (available, false) }
+}
+
+#[test]
+fn dm_tags_fit_or_are_hidden_whole() {
+    assert_eq!(dm_name_space(160.0, 54.0), (98.0, true));
+    assert_eq!(dm_name_space(100.0, 54.0), (98.0, false));
+    assert_eq!(dm_name_space(100.0, 0.0), (98.0, false));
+    assert_eq!(dm_name_space(-5.0, 54.0), (0.0, false));
 }
 
 #[cfg(test)]
