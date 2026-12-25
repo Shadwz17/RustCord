@@ -891,8 +891,8 @@ impl RustCord {
     /// tallest part: the text's line (16 or 18 px), the faces (16) or the
     /// server icons (19, with their ring). Returns the full-profile tab that
     /// was clicked.
-    fn mutuals_row(&self, ui: &mut Ui, users: &[User], guilds: &[Id], friends: usize, servers: usize, bg: Color32) -> Option<u8> {
-        let t = &self.theme;
+    fn mutuals_row(&self, ui: &mut Ui, t: &crate::style::Theme, users: &[User], guilds: &[Id], friends: usize, bg: Color32) -> Option<u8> {
+        let servers = guilds.len();
         let mut open = None;
         let size = if friends > 0 && servers > 0 { 12.0 } else { 14.0 };
         let icons: Vec<(Option<String>, String)> = guilds
@@ -968,7 +968,7 @@ impl RustCord {
         let w = ui.available_width();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(top, vec2(w, 4000.0))).layout(egui::Layout::top_down(egui::Align::Min)));
         child.set_clip_rect(Rect::from_min_size(top, vec2(w, LINES)).intersect(ui.clip_rect()));
-        self.render_bio(&mut child, &fake, bio, t.text_normal, actions);
+        self.render_bio(&mut child, &fake, bio, t, actions);
         let full = child.min_rect().height();
         ui.allocate_exact_size(vec2(w, full.min(LINES)), Sense::hover());
         if full <= LINES + 1.0 {
@@ -990,8 +990,7 @@ impl RustCord {
     /// other timed activities, a progress bar with elapsed / total time (or
     /// "for 12m"). Someone else's Spotify gets "Listen Along"; returns
     /// whether that was clicked.
-    pub(crate) fn activity_card(&self, ui: &mut Ui, a: &discord::model::Activity, owner: Id, compact: bool) -> bool {
-        let t = &self.theme;
+    pub(crate) fn activity_card(&self, ui: &mut Ui, t: &crate::style::Theme, a: &discord::model::Activity, owner: Id, compact: bool) -> bool {
         let mut listen = false;
         // Just a name (a bot's "Watching ETH: $2,236"): one line, no empty art box.
         let bare = a.large_image_url().is_none() && a.details.is_none() && a.state.is_none() && a.timestamps.as_ref().and_then(|ts| ts.start).is_none();
@@ -1852,7 +1851,7 @@ impl RustCord {
                     if friends > 0 || servers > 0 {
                         ui.add_space(if kind == CardKind::Panel { 8.0 } else { 12.0 });
                         let guilds: Vec<Id> = p.mutual_guilds.iter().map(|g| g.id).collect();
-                        if let Some(tab) = self.mutuals_row(ui, &p.mutual_friends, &guilds, friends, servers, bg) {
+                        if let Some(tab) = self.mutuals_row(ui, t, &p.mutual_friends, &guilds, friends, bg) {
                             out.mutual_tab = Some(tab);
                         }
                     }
@@ -1907,7 +1906,7 @@ impl RustCord {
                 } else {
                     ui.add_space(24.0);
                     let fake = Message { guild_id: guild, ..Default::default() };
-                    self.render_bio(ui, &fake, bio, t.text_normal, actions);
+                    self.render_bio(ui, &fake, bio, t, actions);
                 }
             }
 
@@ -2019,7 +2018,7 @@ impl RustCord {
                 if let Some(a) = acts.first() {
                     ui.add_space(10.0);
                     let top = ui.cursor().top();
-                    out.listen_along |= self.activity_card(ui, a, user.id, true);
+                    out.listen_along |= self.activity_card(ui, t, a, user.id, true);
                     // Someone else's: React / Reply on it, as on Discord's.
                     if !is_me && !user.bot {
                         let card = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
@@ -2336,7 +2335,7 @@ impl RustCord {
         if Some(user.id) != self.store.me_id() && !user.bot {
             self.api_get_once(&format!("note:{}", user.id), format!("/users/@me/notes/{}", user.id));
         }
-        let t = self.theme.clone();
+        let t = self.card_text_theme(user.id, None);
         let bg = self.popout_background(user.id, None);
         // Discord's redesigned sidebar: a card floating 8 px in from the chat
         // (2 px padding inside), "View Full Profile" pinned at its foot.
@@ -3696,7 +3695,7 @@ impl RustCord {
                         };
                         for (i, a) in acts.iter().enumerate() {
                             let top = ui.cursor().top();
-                            listen |= self.activity_card(ui, a, user.id, false);
+                            listen |= self.activity_card(ui, &ct, a, user.id, false);
                             // Someone else's: React / Reply on each.
                             if !is_me && !user.bot {
                                 let card = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
