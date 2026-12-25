@@ -2542,9 +2542,10 @@ fn name_shades(c: Color32) -> (Color32, Color32, Color32, Color32, Color32, Colo
 }
 
 /// Lay out `text` with per-character colours from `color_at(i, n)`.
-fn name_job(text: &str, font: &FontId, spacing: f32, color_at: impl Fn(usize, usize) -> Color32) -> egui::text::LayoutJob {
+fn name_job(text: &str, font: &FontId, spacing: f32, width: f32, color_at: impl Fn(usize, usize) -> Color32) -> egui::text::LayoutJob {
     let n = text.chars().count();
     let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width;
     for (i, ch) in text.chars().enumerate() {
         let mut buf = [0u8; 4];
         let mut fmt = egui::TextFormat::simple(font.clone(), color_at(i, n));
@@ -2621,25 +2622,39 @@ pub fn paint_styled_name(
     user: &discord::model::User,
     fallback: Color32,
 ) -> Rect {
+    paint_styled_name_in(painter, (pos, align), text, font, user, fallback, f32::INFINITY)
+}
+
+// The DM panel wraps a long name. Every layer of an effect must break at
+// the same places, including the outline and the dropped copy.
+fn paint_styled_name_in(
+    painter: &egui::Painter,
+    (pos, align): (egui::Pos2, Align2),
+    text: &str,
+    font: FontId,
+    user: &discord::model::User,
+    fallback: Color32,
+    width: f32,
+) -> Rect {
     let font = name_font(user, font);
     let spacing = name_spacing(user, font.size);
     // (With Display Name Styles off there are no colours, so no effect either.)
     let colors: Vec<Color32> = name_style_colors(user).map(|c| c.iter().map(|&c| rgb(c)).collect()).unwrap_or_default();
     let effect = user.display_name_styles.as_ref().map(|s| s.effect_id).unwrap_or(0);
     let Some(&main) = colors.first() else {
-        let galley = painter.layout_job(name_job(text, &font, spacing, |_, _| fallback));
+        let galley = painter.layout_job(name_job(text, &font, spacing, width, |_, _| fallback));
         let rect = align.anchor_size(pos, galley.size());
         painter.galley(rect.min, galley, fallback);
         return rect;
     };
     let (light1, _light2, _dark1, dark2, toon_stroke, neon_stroke) = name_shades(main);
-    let solid = |c: Color32| name_job(text, &font, spacing, move |_, _| c);
+    let solid = |c: Color32| name_job(text, &font, spacing, width, move |_, _| c);
     // The fill's layout gives the size every layer shares.
     let fill_job = match effect {
         // Gradient / glow: coloured below, corner by corner.
         2 | 6 => solid(main),
         // Prism: the colours cycle along the name.
-        7 => name_job(text, &font, spacing, |i, _| {
+        7 => name_job(text, &font, spacing, width, |i, _| {
             let cycle = colors.len() as f32 + 1.0;
             let t = (i as f32 * 0.5) % cycle / cycle;
             let mut ring = colors.clone();
@@ -2647,7 +2662,7 @@ pub fn paint_styled_name(
             along(&ring, t)
         }),
         // Gummy: each letter in the next colour.
-        8 => name_job(text, &font, spacing, |i, _| colors[i % colors.len()]),
+        8 => name_job(text, &font, spacing, width, |i, _| colors[i % colors.len()]),
         3 | 5 => solid(Color32::WHITE),
         4 => solid(light1),
         _ => solid(main),
@@ -3532,6 +3547,19 @@ mod acronym_tests {
 #[cfg(test)]
 mod name_gradient_tests {
     #[test]
+    fn long_names_wrap_only_when_given_a_width() {
+        use eframe::egui::{self, Color32, FontId};
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            let layout = |width| ctx.fonts(|f| f.layout_job(super::name_job("Long friend nickname", &FontId::proportional(20.0), 0.0, width, |_, _| Color32::WHITE)));
+            assert_eq!(layout(f32::INFINITY).rows.len(), 1);
+            let wrapped = layout(110.0);
+            assert!(wrapped.rows.len() > 1);
+            assert!(wrapped.size().x <= 110.0);
+        });
+    }
+
+    #[test]
     fn name_gradient_runs_like_css() {
         use super::to_right_bottom;
         use eframe::egui;
@@ -3568,7 +3596,7 @@ mod arabic_text_tests {
         for (id, family) in fonts {
             let font = FontId::new(16.0, family);
             let spacing = crate::style::dns_letter_spacing(id) * font.size;
-            let styled = ctx.fonts(|f| f.layout_job(super::name_job(name, &font, spacing, |i, _| colors[i % colors.len()])));
+            let styled = ctx.fonts(|f| f.layout_job(super::name_job(name, &font, spacing, f32::INFINITY, |i, _| colors[i % colors.len()])));
             let plain = ctx.fonts(|f| f.layout_job(egui::text::LayoutJob::single_section(name.into(), egui::TextFormat::simple(font.clone(), Color32::WHITE))));
             let (styled, plain) = (&styled.rows[0], &plain.rows[0]);
             assert_eq!(styled.text(), name);

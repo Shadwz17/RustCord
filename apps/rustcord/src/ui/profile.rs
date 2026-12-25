@@ -1470,7 +1470,11 @@ impl RustCord {
             ui.spacing_mut().item_spacing.y = 0.0;
             // Everything between the header and the message box.
             let mut sections = |ui: &mut Ui| {
-            let display = member.as_ref().and_then(|m| m.nick.clone()).unwrap_or_else(|| crate::streamer::name(&user).into_owned());
+            let display = if kind == CardKind::Panel {
+                self.store.name_in(None, self.current_channel, &user)
+            } else {
+                member.as_ref().and_then(|m| m.nick.clone()).unwrap_or_else(|| crate::streamer::name(&user).into_owned())
+            };
             let name_h = match kind {
                 CardKind::Full => 32.0,
                 CardKind::Account => 22.0,
@@ -1489,6 +1493,11 @@ impl RustCord {
                 Some(e) if typing => {
                     let hint = if guild.is_some() { user.display_name() } else { &user.username };
                     ui.put(name_rect, TextEdit::singleline(&mut e.draft.name).id(name_id).font(name_font).hint_text(hint).char_limit(32).margin(Margin::ZERO)).rect
+                }
+                _ if kind == CardKind::Panel => {
+                    let drawn = super::paint_styled_name_in(ui.painter(), (name_rect.min, Align2::LEFT_TOP), &display, name_font, &user, t.header_primary, name_rect.width());
+                    ui.add_space((drawn.height() - name_h).max(0.0));
+                    drawn
                 }
                 _ => super::paint_styled_name(&ui.painter_at(name_rect), name_rect.left_center() - vec2(0.0, lift), Align2::LEFT_CENTER, &display, name_font, &user, t.header_primary),
             };
