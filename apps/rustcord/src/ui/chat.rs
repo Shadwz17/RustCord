@@ -60,6 +60,7 @@ pub enum UiAction {
     SaveEdit,
     CancelEdit,
     SelectChannel(Id),
+    EditChannel(Id),
     GuildPage(Id, super::guild_pages::GuildPage),
     /// `burst`: the Super Reaction; `location`: see `react_from`.
     React { channel: Id, msg: Id, emoji: ReactionEmoji, burst: bool, location: &'static str },
@@ -2405,6 +2406,7 @@ impl RustCord {
                     self.api("open-thread", reqwest::Method::GET, format!("/channels/{id}"), None);
                 }
             }
+            UiAction::EditChannel(ch) => self.open_channel_settings(ch),
             UiAction::SelectChannel(ch) => {
                 if let Some(c) = self.store.channels.get(&ch) {
                     self.current_guild = c.guild_id;
@@ -2970,6 +2972,7 @@ impl RustCord {
             }
         }
         ui2.painter().galley(r.min, galley, t.text_normal);
+        self.welcome_edit_channel(ui2, channel, actions);
         ui2.add_space(if steps.is_empty() { 0.0 } else { 12.0 });
         for (step, icon_url, label, done) in steps {
             ui2.add_space(8.0);
@@ -2995,7 +2998,18 @@ impl RustCord {
         ui.allocate_exact_size(vec2(ui.available_width(), used), Sense::hover());
     }
 
-    fn welcome_header(&self, ui: &mut Ui, channel: &Channel, name: &str) {
+    fn welcome_edit_channel(&self, ui: &mut Ui, channel: &Channel, actions: &mut Vec<UiAction>) {
+        if channel.guild_id.is_some() && !channel_kind::is_thread(channel.kind)
+            && self.store.channel_perms(channel).is_some_and(|p| p & discord::model::permissions::MANAGE_CHANNELS != 0)
+        {
+            ui.add_space(6.0);
+            if Button::secondary("Edit Channel").size(Size::Sm).show(ui, &self.theme).clicked() {
+                actions.push(UiAction::EditChannel(channel.id));
+            }
+        }
+    }
+
+    fn welcome_header(&self, ui: &mut Ui, channel: &Channel, name: &str, actions: &mut Vec<UiAction>) {
         let t = &self.theme;
         ui.add_space(24.0);
         ui.horizontal(|ui| {
@@ -3028,6 +3042,7 @@ impl RustCord {
                 };
                 ui.label(bold(title).size(32.0).color(t.header_primary));
                 ui.label(RichText::new(subtitle).size(text_px()).color(t.header_secondary));
+                self.welcome_edit_channel(ui, channel, actions);
             });
         });
         ui.add_space(16.0);
@@ -3246,7 +3261,7 @@ impl RustCord {
                     let first_gone = cm.list.first().is_none_or(|m| m.id != ch);
                     self.post_header(ui, channel, name, first_gone);
                 } else if cm.loaded {
-                    self.welcome_header(ui, channel, name);
+                    self.welcome_header(ui, channel, name, actions);
                 }
 
                 if let Some(err) = &cm.error {
