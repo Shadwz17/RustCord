@@ -40,6 +40,17 @@ enum Entry {
     Failed(String, Instant),
 }
 
+impl Entry {
+    fn expired(&self) -> bool {
+        match self {
+            Self::Pending => false,
+            Self::Ready(_, _, used) => used.elapsed() >= BYTES_TTL,
+            // After the retry window a miss and a failure behave identically.
+            Self::Failed(_, at) => at.elapsed() >= RETRY_AFTER,
+        }
+    }
+}
+
 /// RustCord's own URI tweaks live in the fragment (`#.gif`, `#still`, `#fit=`): the server
 /// never sees it, so cache and fetch by the URL without it.
 fn without_fragment(uri: &str) -> &str {
@@ -607,10 +618,7 @@ impl NetImages {
             return;
         }
         *last = Instant::now();
-        cache.retain(|_, e| match e {
-            Entry::Ready(_, _, used) => used.elapsed() < BYTES_TTL,
-            _ => true,
-        });
+        cache.retain(|_, e| !e.expired());
     }
 }
 
@@ -819,10 +827,7 @@ fn image_client() -> reqwest::Client {
 pub fn drop_stale_files() {
     let Some(cache) = FILES.get() else { return };
     if let Ok(mut c) = cache.lock() {
-        c.retain(|_, e| match e {
-            Entry::Ready(_, _, used) => used.elapsed() < BYTES_TTL,
-            _ => true,
-        });
+        c.retain(|_, e| !e.expired());
     }
 }
 
@@ -1093,6 +1098,15 @@ impl BytesLoader for NetImages {
 #[cfg(test)]
 mod decode_order_tests {
     use super::*;
+
+    #[test]
+    fn failed_downloads_expire_only_after_the_retry_window() {
+        let now = Instant::now();
+        assert!(Entry::Failed(String::new(), now - RETRY_AFTER).expired());
+        assert!(!Entry::Failed(String::new(), now).expired());
+        assert!(!Entry::Pending.expired());
+        assert!(!Entry::Ready(Arc::from([1_u8]), None, now).expired());
+    }
 
     #[test]
     fn animations_leave_room_for_stills_within_the_download_limit() {
