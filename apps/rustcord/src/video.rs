@@ -757,7 +757,7 @@ pub fn clip_key(url: &str) -> std::borrow::Cow<'_, str> {
 
 /// Where a clip's file is: its key without what [`clip_key`] added (a file
 /// already in memory, `bytes://…`, is only found under its exact name).
-fn clip_source(key: &str) -> &str {
+pub(crate) fn clip_source(key: &str) -> &str {
     let path = key.split('#').next().unwrap_or(key);
     if path.ends_with(".gif?") || path.ends_with(".gif&") {
         &path[..path.len() - 1]

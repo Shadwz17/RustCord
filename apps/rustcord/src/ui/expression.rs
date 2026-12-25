@@ -615,7 +615,7 @@ const MAX_POSTER: u32 = 256;
 /// The first frame of a GIF or MP4 file, small: tile backgrounds and
 /// favourites without decoding whole clips.
 fn poster(src: &str) -> String {
-    format!("{src}{POSTER}")
+    format!("{}{POSTER}", crate::video::clip_key(src))
 }
 
 enum Still {
@@ -641,6 +641,10 @@ fn install_posters(ctx: &egui::Context) {
     let (shared, ctx2) = (cache.clone(), ctx.clone());
     let _ = std::thread::Builder::new().name("rustcord-posters".into()).spawn(move || {
         while let Ok((uri, bytes)) = rx.recv() {
+            // The picker may have closed while the job was queued.
+            if !shared.lock().is_ok_and(|c| matches!(c.get(&uri), Some(Still::Pending))) {
+                continue;
+            }
             let still = match crate::net_images::survive_panic("poster", || first_frame(&bytes)) {
                 Ok(img) => Still::Ready(Arc::new(img)),
                 Err(e) => {
@@ -652,6 +656,8 @@ fn install_posters(ctx: &egui::Context) {
                 // Only if not forgotten meanwhile.
                 if matches!(c.get(&uri), Some(Still::Pending)) {
                     c.insert(uri, still);
+                } else {
+                    continue;
                 }
             }
             ctx2.request_repaint();
@@ -688,7 +694,9 @@ impl ImageLoader for Posters {
     }
 
     fn load(&self, ctx: &egui::Context, uri: &str, _: SizeHint) -> ImageLoadResult {
-        let Some(src) = uri.strip_suffix(POSTER) else { return Err(LoadError::NotSupported) };
+        if !uri.ends_with(POSTER) {
+            return Err(LoadError::NotSupported);
+        }
         {
             let cache = self.cache.lock().map_err(|_| LoadError::Loading("poisoned".into()))?;
             match cache.get(uri) {
@@ -698,7 +706,7 @@ impl ImageLoader for Posters {
                 None => {}
             }
         }
-        match ctx.try_load_bytes(src)? {
+        match ctx.try_load_bytes(crate::video::clip_source(uri))? {
             BytesPoll::Pending { size } => Ok(ImagePoll::Pending { size }),
             BytesPoll::Ready { bytes, .. } => {
                 if let Ok(mut c) = self.cache.lock() {
@@ -825,7 +833,16 @@ struct Tile {
 
 impl Tile {
     fn from_gif(g: &Gif) -> Self {
-        let src = g.animated().to_string();
+        let src = g.animated();
+        // macOS has no MP4 preview decoder. Prefer Discord's GIF copy
+        // when both are returned, keeping the share URL untouched.
+        #[cfg(target_os = "macos")]
+        let src = if src.split(['?', '#']).next().is_some_and(|p| p.ends_with(".mp4") || p.ends_with(".webm")) {
+            g.gif_src.as_deref().filter(|s| !s.is_empty()).unwrap_or(src)
+        } else {
+            src
+        };
+        let src = src.to_string();
         let video = src.split(['?', '#']).next().is_some_and(|p| p.ends_with(".mp4"));
         // Without a still from Discord, the tile shows the clip's first frame
         // (decoded small, off the UI thread), never the whole animation.
@@ -844,8 +861,22 @@ impl Tile {
     }
 
     fn from_favourite(f: &FavoriteGif) -> Self {
-        Self { send: f.url.clone(), still: poster(&f.src), moving: format!("{}#anim", f.src), w: f.width as f32, h: f.height as f32, fav: f.clone() }
+        let src = favourite_source(f);
+        Self { send: f.url.clone(), still: poster(src), moving: format!("{src}#anim"), w: f.width as f32, h: f.height as f32, fav: f.clone() }
     }
+}
+
+fn favourite_source(f: &FavoriteGif) -> &str {
+    // A share link is usually an HTML page. Only use direct GIFs on
+    // known media hosts as a fallback for saved video tiles.
+    #[cfg(target_os = "macos")]
+    if (f.src.is_empty() || f.format == 2)
+        && f.url.split(['?', '#']).next().is_some_and(|p| p.ends_with(".gif"))
+        && ["https://cdn.discordapp.com/", "https://media.discordapp.net/", "https://media.tenor.com/"].iter().any(|host| f.url.starts_with(host))
+    {
+        return &f.url;
+    }
+    &f.src
 }
 
 enum GifAction {
@@ -953,6 +984,14 @@ fn paint_trending(p: &egui::Painter, c: Pos2, color: Color32) {
     let s = Stroke::new(1.8_f32, color);
     p.rect_stroke(Rect::from_center_size(c, vec2(16.0, 14.0)), 3.0, s);
     p.add(egui::Shape::line(vec![c + vec2(-5.0, 3.0), c + vec2(-1.5, -0.5), c + vec2(1.0, 2.0), c + vec2(5.0, -2.5)], s));
+}
+
+fn reset_gif_scroll(ui: &Ui) {
+    // ScrollArea persists offsets and momentum beyond the picker's lifetime.
+    let grids = ["favourites", "trending", "results"].map(|salt| egui::Id::new(("gif_grid", salt)));
+    for salt in std::iter::once(egui::Id::new("gif_home")).chain(grids) {
+        egui::scroll_area::State::default().store(ui.ctx(), ui.make_persistent_id(salt));
+    }
 }
 
 /// The GIF tab's first page: Favourites, Trending GIFs and category tiles.
@@ -1363,6 +1402,9 @@ impl RustCord {
 
             let body = Rect::from_min_max(pos2(r.body.left() + PAD - 4.0, r.body.top() + 8.0), pos2(r.body.right() - 6.0, r.body.bottom() - 6.0));
             let mut bui = ui.new_child(UiBuilder::new().max_rect(body));
+            if std::mem::take(&mut g.reset_scroll) {
+                reset_gif_scroll(&bui);
+            }
             if page == GifPage::Favourites {
                 match favs {
                     None if frecency_busy => spinner_in(&mut bui, body),
@@ -1395,7 +1437,7 @@ impl RustCord {
                     }
                 }
             } else {
-                let fav_bg = favs.and_then(|f| f.favorite_gifs.first()).map(|g| (poster(&g.src), format!("{}#anim", g.src)));
+                let fav_bg = favs.and_then(|f| f.favorite_gifs.first()).map(favourite_source).map(|src| (poster(src), format!("{src}#anim")));
                 gif_home(&mut bui, t, fav_bg, trending_bg, &cats, autoplay, &mut action, &mut played);
             }
         }
@@ -2102,5 +2144,53 @@ impl RustCord {
                 self.compose.focus_composer = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod gif_picker_tests {
+    use super::*;
+
+    #[test]
+    fn gif_poster_reaches_the_poster_loader() {
+        let ctx = egui::Context::default();
+        for src in ["https://example.org/a.gif", "https://example.org/a.gif?token=123", "bytes://sample.gif"] {
+            let key = poster(src);
+            let image = egui::Image::new(key.as_str());
+            assert_eq!(image.source(&ctx).uri(), Some(key.as_str()));
+            assert_eq!(crate::video::clip_source(&key), src);
+        }
+    }
+
+    #[test]
+    fn opening_a_new_picker_resets_the_saved_grid_offset() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let grid = || crate::ui::scroll::vertical().id_salt(("gif_grid", "favourites"));
+                let id = grid().show(ui, |ui| ui.add_space(3000.0)).id;
+                let mut old = egui::scroll_area::State::default();
+                old.offset.y = 480.0;
+                old.store(ctx, id);
+                assert_eq!(egui::scroll_area::State::load(ctx, id).unwrap().offset.y, 480.0);
+                reset_gif_scroll(ui);
+                assert_eq!(egui::scroll_area::State::load(ctx, id).unwrap_or_default().offset.y, 0.0);
+            });
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn prefer_the_gif_copy_without_changing_the_link() {
+        let g = Gif { url: "https://example.org/view".into(), src: "https://example.org/a.mp4?x=1".into(),
+            gif_src: Some("https://example.org/a.gif".into()), ..Default::default() };
+        let tile = Tile::from_gif(&g);
+        assert_eq!(tile.moving, "https://example.org/a.gif#anim");
+        assert_eq!(tile.send, g.url);
+        let mut fav = FavoriteGif { format: 2, src: g.src, ..tile.fav };
+        assert_eq!(favourite_source(&fav), fav.src);
+        fav.url = "https://media.tenor.com/a/a.gif?token=123".into();
+        assert_eq!(favourite_source(&fav), fav.url);
+        assert_eq!(Tile::from_favourite(&fav).fav.src, fav.src);
     }
 }

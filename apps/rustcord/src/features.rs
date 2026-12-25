@@ -624,6 +624,7 @@ impl From<MediaView> for Viewer {
 
 /// The expression picker's GIF tab: Discord's own GIF search.
 pub struct GifPicker {
+    pub reset_scroll: bool,
     pub channel: Id,
     pub search: String,
     /// What the shown results are for: None = trending.
@@ -2189,6 +2190,7 @@ impl RustCord {
         // tab, and the Trending page asks when it opens (as in Discord web).
         let cached = self.gif_trending.clone();
         self.gif_picker = Some(GifPicker {
+            reset_scroll: true,
             channel,
             search: String::new(),
             query: None,

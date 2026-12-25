@@ -1103,7 +1103,9 @@ impl BytesLoader for NetImages {
 
     fn forget(&self, uri: &str) {
         if let Ok(mut c) = self.cache.lock() {
-            c.remove(without_fragment(uri));
+            // A picker poster may have escaped a final .gif for egui.
+            // Forget the same file the preview loader asked for.
+            c.remove(crate::video::clip_source(uri));
         }
     }
 
