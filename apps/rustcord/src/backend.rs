@@ -6,6 +6,8 @@ use discord::model::{Id, Message, OutgoingMessage, ReactionEmoji, UserProfile};
 use discord::Http;
 use eframe::egui;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 
@@ -442,6 +444,51 @@ pub fn guild_subscription(guild: Id) -> serde_json::Value {
     })
 }
 
+#[derive(Default)]
+struct WindowWake {
+    ctx: std::sync::OnceLock<egui::Context>,
+    visible_guild: AtomicU64,
+    last_message: egui::mutex::Mutex<Option<std::time::Instant>>,
+}
+
+impl WindowWake {
+    fn message_delay(&self, now: std::time::Instant) -> u64 {
+        let last = self.last_message.lock().replace(now);
+        if last.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(100)) { 100 } else { 40 }
+    }
+
+    /// Milliseconds until a frame is needed. Every dispatch still enters the
+    /// same queue immediately. A more urgent event can always wake it sooner.
+    fn dispatch_delay(&self, name: &str, data: &serde_json::Value) -> Option<u64> {
+        match name {
+            // Favourites can show channels from several servers. DMs and
+            // events without a server id keep the usual foreground timing.
+            "TYPING_START" | "GUILD_MEMBER_LIST_UPDATE" => {
+                let visible = Id(self.visible_guild.load(Ordering::Relaxed));
+                let background = visible != crate::app::FAVORITES
+                    && Id::from_value(&data["guild_id"]).is_some_and(|guild| guild != visible);
+                Some(if background { 1000 } else { 100 })
+            }
+            "READY" | "READY_SUPPLEMENTAL" | "RESUMED" | "VOICE_CHANNEL_EFFECT_SEND" | "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE" => Some(0),
+            // A message can no longer count on a nearby background redraw.
+            // Wake sooner for the first one, but still batch a busy channel.
+            "MESSAGE_CREATE" => Some(self.message_delay(std::time::Instant::now())),
+            "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" | "MESSAGE_ACK"
+            | "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" | "THREAD_CREATE" | "THREAD_UPDATE" | "THREAD_DELETE" | "CHANNEL_PINS_UPDATE"
+            | "GUILD_CREATE" | "GUILD_DELETE" | "GUILD_MEMBERS_CHUNK"
+            | "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" | "CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE"
+            | "STREAM_CREATE" | "STREAM_SERVER_UPDATE" | "STREAM_UPDATE" | "STREAM_DELETE"
+            | "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE"
+            | "RELATIONSHIP_REMOVE" | "INTERACTION_FAILURE" | "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE"
+            | "SAVED_MESSAGE_CREATE" | "SAVED_MESSAGE_DELETE" => Some(100),
+            n if n.starts_with("MESSAGE_REACTION") => Some(100),
+            // PRESENCE_UPDATE, GUILD_MEMBER_UPDATE, SESSIONS_REPLACE,
+            // settings, role and emoji changes…
+            _ => None,
+        }
+    }
+}
+
 /// Sends events to the app. Events of a session carry its number
 /// (see `Command::Login`); the rest (Rich Presence) none.
 #[derive(Clone)]
@@ -449,20 +496,20 @@ pub struct Emitter {
     tx: std::sync::mpsc::Sender<(Option<u64>, Event)>,
     /// The window's context, once there is a window (the backend starts
     /// before it, so a launch's login is under way while it is made).
-    ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
+    window: Arc<WindowWake>,
     session: Option<u64>,
 }
 
 impl Emitter {
     pub fn ctx(&self) -> Option<&egui::Context> {
-        self.ctx.get()
+        self.window.ctx.get()
     }
 
     /// Asks the window for a frame (for callbacks off the async threads).
     pub fn waker(&self) -> impl Fn() + Clone + Send + Sync + 'static {
-        let ctx = self.ctx.clone();
+        let window = self.window.clone();
         move || {
-            if let Some(ctx) = ctx.get() {
+            if let Some(ctx) = window.ctx.get() {
                 ctx.request_repaint();
             }
         }
@@ -474,33 +521,13 @@ impl Emitter {
     }
 
     pub fn emit(&self, e: Event) {
-        // Every redraw lays out and paints the whole window, so gateway
-        // traffic (constant on a big account: presence changes from every
-        // server, member list churn…) mustn't each cost one. Events that
-        // change something you're likely looking at are drawn within
-        // 100 ms; the rest wait for the regular once-a-second frame.
-        // Replies to things you did still show immediately.
         let delay = match &e {
-            Event::Gateway(GatewayEvent::Dispatch { name, .. }) => match name.as_str() {
-                "READY" | "READY_SUPPLEMENTAL" | "RESUMED" | "VOICE_CHANNEL_EFFECT_SEND" | "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE" => Some(0),
-                "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" | "MESSAGE_ACK"
-                | "TYPING_START" | "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" | "THREAD_CREATE" | "THREAD_UPDATE" | "THREAD_DELETE" | "CHANNEL_PINS_UPDATE"
-                | "GUILD_CREATE" | "GUILD_DELETE" | "GUILD_MEMBERS_CHUNK" | "GUILD_MEMBER_LIST_UPDATE"
-                | "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" | "CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE"
-                | "STREAM_CREATE" | "STREAM_SERVER_UPDATE" | "STREAM_UPDATE" | "STREAM_DELETE"
-                | "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE"
-                | "RELATIONSHIP_REMOVE" | "INTERACTION_FAILURE" | "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE"
-                | "SAVED_MESSAGE_CREATE" | "SAVED_MESSAGE_DELETE" => Some(100),
-                n if n.starts_with("MESSAGE_REACTION") => Some(100),
-                // PRESENCE_UPDATE, GUILD_MEMBER_UPDATE, SESSIONS_REPLACE,
-                // settings, role and emoji changes…
-                _ => None,
-            },
+            Event::Gateway(GatewayEvent::Dispatch { name, data }) => self.window.dispatch_delay(name, data),
             _ => Some(0),
         };
         let _ = self.tx.send((self.session, e));
         // (Before the window exists, its first frame picks the events up.)
-        let Some(ctx) = self.ctx.get() else { return };
+        let Some(ctx) = self.window.ctx.get() else { return };
         match delay {
             Some(0) => ctx.request_repaint(),
             Some(ms) => ctx.request_repaint_after(std::time::Duration::from_millis(ms)),
@@ -512,7 +539,7 @@ impl Emitter {
 pub struct Backend {
     tx: UnboundedSender<Command>,
     pub rx: std::sync::mpsc::Receiver<(Option<u64>, Event)>,
-    ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
+    window: Arc<WindowWake>,
 }
 
 impl Backend {
@@ -520,8 +547,8 @@ impl Backend {
     pub fn spawn(demo: bool) -> Self {
         let (cmd_tx, cmd_rx) = unbounded_channel();
         let (ev_tx, ev_rx) = std::sync::mpsc::channel();
-        let ctx = std::sync::Arc::new(std::sync::OnceLock::new());
-        let emitter = Emitter { tx: ev_tx, ctx: ctx.clone(), session: None };
+        let window = Arc::new(WindowWake::default());
+        let emitter = Emitter { tx: ev_tx, window: window.clone(), session: None };
         std::thread::Builder::new()
             .name("rustcord-net".into())
             .spawn(move || {
@@ -547,12 +574,17 @@ impl Backend {
                 });
             })
             .expect("spawn network thread");
-        Self { tx: cmd_tx, rx: ev_rx, ctx }
+        Self { tx: cmd_tx, rx: ev_rx, window }
+    }
+
+    /// A scheduling hint only. Zero means no server is selected.
+    pub fn set_visible_guild(&self, guild: Option<Id>) {
+        self.window.visible_guild.store(guild.map_or(0, |g| g.0), Ordering::Relaxed);
     }
 
     /// The window is up: events from now on ask it for frames.
     pub fn attach(&self, ctx: egui::Context) {
-        let _ = self.ctx.set(ctx);
+        let _ = self.window.ctx.set(ctx);
     }
 
     pub fn send(&self, cmd: Command) {
@@ -2600,6 +2632,42 @@ async fn account_request(http: &Http, method: reqwest::Method, path: &str, body:
 mod tests {
     use super::{new_ack_session, not_a_theme, AckQueue};
     use reqwest::StatusCode;
+
+    #[test]
+    fn background_updates_never_hold_up_messages() {
+        use super::{Ordering, WindowWake};
+        use serde_json::json;
+        let window = WindowWake::default();
+        let guild = json!({"guild_id": "42"});
+        for name in ["TYPING_START", "GUILD_MEMBER_LIST_UPDATE"] {
+            for visible in [42, crate::app::FAVORITES.0] {
+                window.visible_guild.store(visible, Ordering::Relaxed);
+                assert_eq!(window.dispatch_delay(name, &guild), Some(100));
+            }
+            for visible in [7, 0] {
+                window.visible_guild.store(visible, Ordering::Relaxed);
+                assert_eq!(window.dispatch_delay(name, &json!({})), Some(100));
+                assert_eq!(window.dispatch_delay(name, &guild), Some(1000));
+            }
+        }
+        assert_eq!(window.dispatch_delay("MESSAGE_CREATE", &guild), Some(40));
+        for name in ["MESSAGE_UPDATE", "MESSAGE_DELETE", "MESSAGE_REACTION_ADD", "CALL_CREATE"] {
+            assert_eq!(window.dispatch_delay(name, &guild), Some(100));
+        }
+        assert_eq!(window.dispatch_delay("READY", &guild), Some(0));
+        assert_eq!(window.dispatch_delay("PRESENCE_UPDATE", &guild), None);
+    }
+
+    #[test]
+    fn busy_chats_still_batch_messages() {
+        use std::time::{Duration, Instant};
+        let window = super::WindowWake::default();
+        let now = Instant::now();
+        assert_eq!(window.message_delay(now), 40);
+        assert_eq!(window.message_delay(now + Duration::from_millis(50)), 100);
+        assert_eq!(window.message_delay(now + Duration::from_millis(120)), 100);
+        assert_eq!(window.message_delay(now + Duration::from_millis(220)), 40);
+    }
 
     #[test]
     fn voice_toggle_burst() {

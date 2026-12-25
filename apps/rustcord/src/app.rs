@@ -6396,11 +6396,13 @@ impl eframe::App for RustCord {
             crate::ui::ui_theme::round_into_pills(ctx);
         }
         self.call_popout_ui(ctx, paste);
+        self.backend.set_visible_guild(self.current_guild);
+        self.store.expire_typing();
         // Typing indicators expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (nobody typing, no
         // call or stream), a slow heartbeat is enough: everything else
         // redraws when its event arrives (toasts ask for their own frames).
-        let lively = self.store.typing.values().any(|t| !t.is_empty()) || self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
+        let lively = !self.store.typing.is_empty() || self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
         let every = if self.audio.is_playing() {
             150
         } else if lively {

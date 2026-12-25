@@ -3410,6 +3410,14 @@ impl Store {
         list.push(Typist { user, name, since: Instant::now() });
     }
 
+    pub fn expire_typing(&mut self) {
+        let now = Instant::now();
+        self.typing.retain(|_, list| {
+            list.retain(|t| now.duration_since(t.since) < TYPING_TIMEOUT);
+            !list.is_empty()
+        });
+    }
+
     pub fn typing_stop(&mut self, channel: Id, user: Id) {
         if let Some(list) = self.typing.get_mut(&channel) {
             list.retain(|t| t.user != user);
@@ -3652,6 +3660,21 @@ mod tests {
         assert_eq!(rows(&store, gid), ["general"], "a member doesn't see it");
         store.my_roles.insert(gid, vec![Id(600)]);
         assert_eq!(rows(&store, gid), ["general", "[New Category]"], "whoever made it does");
+    }
+
+    #[test]
+    fn expired_typists_stop_the_fast_heartbeat() {
+        let mut store = Store::default();
+        for id in [2, 3] {
+            store.typing_start(&json!({"channel_id": "10", "user_id": id}));
+        }
+        store.typing.get_mut(&Id(10)).unwrap()[0].since -= TYPING_TIMEOUT;
+        store.expire_typing();
+        assert_eq!(store.typing[&Id(10)].len(), 1);
+        assert_eq!(store.typing[&Id(10)][0].user, Id(3));
+        store.typing.get_mut(&Id(10)).unwrap()[0].since -= TYPING_TIMEOUT;
+        store.expire_typing();
+        assert!(store.typing.is_empty());
     }
 
     /// A friend nickname names them in DMs and group DMs (channel names,
