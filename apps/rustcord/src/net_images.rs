@@ -381,10 +381,25 @@ fn still_options(mut options: egui::TextureOptions) -> egui::TextureOptions {
     options
 }
 
+// Keep mipmaps for downsampling (especially small emoji and avatars).
+// On macOS, omit the extra levels for attachment variants already sized
+// by the proxy to fit the physical pixels. Each variant has its own URL.
+fn upload_options(uri: &str, size: [usize; 2], hint: SizeHint, requested: egui::TextureOptions) -> egui::TextureOptions {
+    if cfg!(target_os = "macos")
+        && matches!(hint, SizeHint::Size(w, h) if size[0] <= w as usize && size[1] <= h as usize)
+        && uri.starts_with("https://media.discordapp.net/attachments/")
+        && (uri.contains("?width=") || uri.contains("&width="))
+        && uri.contains("&height=")
+    {
+        return requested;
+    }
+    still_options(requested)
+}
+
 /// A still's decoded pixels are released on upload. Scrolling back past it
 /// should neither decode it again nor renew its texture's eviction timer.
 pub fn warm_picture(ctx: &egui::Context, url: String) {
-    let key = (url, still_options(egui::TextureOptions::default()));
+    let key = (url, egui::TextureOptions::default());
     if TEXTURES.get().is_some_and(|textures| textures.cache.lock().expect("textures").contains_key(&key)) {
         return;
     }
@@ -507,12 +522,8 @@ impl TextureLoader for LruTextures {
             Some((b, f)) => (b, Some(f)),
             None => (uri, None),
         };
-        // Pictures are mostly drawn smaller than they are (a 72 px emoji at
-        // 20 px, a 48 px one at 22 px): give every texture mipmaps, so
-        // shrinking averages the pixels like a browser does. Plain linear
-        // filtering skips most of them, which leaves jagged, speckled edges.
-        // Not for playing clips, whose pixels are replaced on every frame.
-        let options = if frame.is_none() { still_options(options) } else { options };
+        // Key by the requested options so warm_picture and drawing share
+        // one texture regardless of the size hint at upload.
         let key = (base.to_string(), options);
         let shown = {
             let mut cache = self.cache.lock().expect("textures");
@@ -556,6 +567,7 @@ impl TextureLoader for LruTextures {
         match ctx.try_load_image(uri, hint)? {
             ImagePoll::Pending { size } => Ok(TexturePoll::Pending { size }),
             ImagePoll::Ready { image } => {
+                let options = if frame.is_some() { options } else { upload_options(base, image.size, hint, options) };
                 let handle = ctx.load_texture(base, image, options);
                 let texture = SizedTexture::from_handle(&handle);
                 self.cache.lock().expect("textures").insert(key, Texture { handle, used: Instant::now(), seen: Instant::now(), frame });
@@ -1223,4 +1235,20 @@ mod tests {
         assert_eq!(cancelled.join().unwrap(), None);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn only_native_sized_proxy_photos_skip_automatic_mipmaps() {
+    use egui::TextureOptions as Options;
+    let url = "https://media.discordapp.net/attachments/a/photo.png?width=800&height=600";
+    let opts = |uri, hint, options| upload_options(uri, [800, 600], hint, options);
+    let native = SizeHint::Size(800, 600);
+    assert_eq!(opts(url, native, Options::LINEAR), Options::LINEAR);
+    let mip = still_options(Options::LINEAR);
+    assert_eq!(opts(url, SizeHint::Size(400, 300), Options::LINEAR), mip);
+    assert_eq!(opts(url, native, mip), mip);
+    assert_eq!(opts(url, SizeHint::default(), Options::LINEAR), mip);
+    assert_eq!(opts("https://cdn.discordapp.com/avatars/a/b.png?size=128", native, Options::LINEAR), mip);
+    assert_eq!(opts("https://media.discordapp.net/attachments/a/photo.png", native, Options::LINEAR), mip);
 }
