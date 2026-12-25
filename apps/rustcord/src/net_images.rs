@@ -374,6 +374,23 @@ pub struct LruTextures {
 /// The texture cache, for [`drop_used_between`].
 static TEXTURES: std::sync::OnceLock<Arc<LruTextures>> = std::sync::OnceLock::new();
 
+fn still_options(mut options: egui::TextureOptions) -> egui::TextureOptions {
+    if options.minification == egui::TextureFilter::Linear && options.mipmap_mode.is_none() {
+        options.mipmap_mode = Some(egui::TextureFilter::Linear);
+    }
+    options
+}
+
+/// A still's decoded pixels are released on upload. Scrolling back past it
+/// should neither decode it again nor renew its texture's eviction timer.
+pub fn warm_picture(ctx: &egui::Context, url: String) {
+    let key = (url, still_options(egui::TextureOptions::default()));
+    if TEXTURES.get().is_some_and(|textures| textures.cache.lock().expect("textures").contains_key(&key)) {
+        return;
+    }
+    let _ = ctx.try_load_image(&key.0, SizeHint::default());
+}
+
 /// Drop what was last used within the `stretches` (from, to) and not since:
 /// the pictures of menus, popouts or players that have just closed (see
 /// `decompress`). What is on screen now was drawn after them, so it stays.
@@ -495,10 +512,7 @@ impl TextureLoader for LruTextures {
         // shrinking averages the pixels like a browser does. Plain linear
         // filtering skips most of them, which leaves jagged, speckled edges.
         // Not for playing clips, whose pixels are replaced on every frame.
-        let mut options = options;
-        if frame.is_none() && options.minification == egui::TextureFilter::Linear && options.mipmap_mode.is_none() {
-            options.mipmap_mode = Some(egui::TextureFilter::Linear);
-        }
+        let options = if frame.is_none() { still_options(options) } else { options };
         let key = (base.to_string(), options);
         let shown = {
             let mut cache = self.cache.lock().expect("textures");

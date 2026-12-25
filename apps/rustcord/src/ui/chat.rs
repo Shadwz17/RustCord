@@ -1039,11 +1039,23 @@ fn is_gif_attachment(a: &Attachment) -> bool {
     a.content_type.as_deref() == Some("image/gif") || a.filename.to_ascii_lowercase().ends_with(".gif")
 }
 
+/// Only warm the next screen in the direction of travel.
+fn approaching(view: Rect, scroll: f32, top: f32, height: f32) -> bool {
+    let distance = if scroll > 0.5 {
+        top - view.bottom()
+    } else if scroll < -0.5 {
+        view.top() - (top + height)
+    } else {
+        return false;
+    };
+    (0.0..view.height()).contains(&distance)
+}
+
 /// Start decoding a message's pictures before its row comes into view (in
 /// the background; the row draws them once there). Not GIFs, which play
 /// from their own file, nor spoilers, nor what the content filters cover
 /// (`mask`, `valid`: see `crate::sensitive`).
-fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32, mask: u8, valid: i64, no_mosaic: bool) {
+fn decode_ahead(ctx: &egui::Context, budget: &mut usize, m: &Message, max_w: f32, mask: u8, valid: i64, no_mosaic: bool) {
     // In a mosaic, each picture at the size that covers its cell.
     let visual: Vec<&Attachment> = m.attachments.iter().filter(|a| is_visual(a)).collect();
     let cells = if visual.len() >= 2 && !no_mosaic {
@@ -1061,7 +1073,11 @@ fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32, mask: u8, valid: i
             None => attachment_picture(a, max_w).0,
         };
         if url.starts_with("https://") {
-            let _ = ctx.try_load_image(&url, egui::load::SizeHint::default());
+            crate::net_images::warm_picture(ctx, url);
+            *budget -= 1;
+            if *budget == 0 {
+                break;
+            }
         }
     }
 }
@@ -3213,20 +3229,13 @@ impl RustCord {
                     heights.clear();
                 }
                 let near = viewport.expand2(vec2(0.0, 600.0));
-                // While the view moves, pictures one more view past that in its
-                // direction start decoding (in the background, no layout), so
-                // they're ready when they arrive; their files were already
-                // asked for when their rows were first laid out.
                 let view_top_id = egui::Id::new(("message_view_top", ch.0));
                 let last_top = ui.data(|d| d.get_temp::<f32>(view_top_id));
                 ui.data_mut(|d| d.insert_temp(view_top_id, viewport.top()));
                 let picture_w_id = egui::Id::new(("message_picture_w", ch.0));
                 let picture_w = ui.data(|d| d.get_temp::<f32>(picture_w_id));
-                let ahead = match (last_top, picture_w) {
-                    (Some(was), Some(_)) if viewport.top() > was + 0.5 => Some(near.bottom()..near.bottom() + viewport.height()),
-                    (Some(was), Some(_)) if viewport.top() < was - 0.5 => Some(near.top() - viewport.height()..near.top()),
-                    _ => None,
-                };
+                let scroll = viewport.top() - last_top.unwrap_or(viewport.top());
+                let mut ahead = Vec::new();
                 ui.add_space(8.0);
                 // Discord anchors a short conversation to the bottom, above the message
                 // box: leave the room it didn't fill last frame above it.
@@ -3414,12 +3423,12 @@ impl RustCord {
                         jumped = true;
                     }
                     if let Some(&h) = heights.get(&m.id).filter(|_| !editing_this && !jump_here) {
+                        if picture_w.is_some() && gone_look.is_none() && !m.attachments.is_empty()
+                            && approaching(viewport, scroll, y, h)
+                        {
+                            ahead.push(m);
+                        }
                         if y + h < near.top() || y > near.bottom() {
-                            if let (Some(band), Some(w)) = (&ahead, picture_w) {
-                                if y + h > band.start && y < band.end {
-                                    decode_ahead(ui.ctx(), m, w, self.sensitive_mask(m), self.store.age.scan_version, self.rencord.enabled(rencord::plugins::no_mosaic::ID).is_some());
-                                }
-                            }
                             if gone_look.is_some() {
                                 // Deleted out of sight: just gone.
                                 continue;
@@ -3488,6 +3497,19 @@ impl RustCord {
                     // (The post's bar ends the first message's group.)
                     prev = (!toolbar).then_some(m);
                     prev_day = Some(day);
+                }
+                // Queue neighbours only after visible pictures and avatars, closest first.
+                if let Some(w) = picture_w {
+                    if scroll < 0.0 {
+                        ahead.reverse();
+                    }
+                    let mut budget = 3;
+                    for m in ahead {
+                        decode_ahead(ui.ctx(), &mut budget, m, w, self.sensitive_mask(m), self.store.age.scan_version, self.rencord.enabled(rencord::plugins::no_mosaic::ID).is_some());
+                        if budget == 0 {
+                            break;
+                        }
+                    }
                 }
                 if let Some(f) = fold.take() {
                     f.close(ui, t.bg_message_hover);
@@ -4493,6 +4515,9 @@ impl RustCord {
         let corners = [area.left_top(), area.right_top(), area.left_bottom(), area.right_bottom()];
         for (i, ((a, cell), &(iw, ih))) in items.iter().zip(cells).zip(&sizes).enumerate() {
             let rect = cell.translate(area.min.to_vec2());
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
             // 8 px at the mosaic's own corners, 2 px between its cells (Discord's).
             let round = |p: Pos2| if corners.iter().any(|c| (*c - p).length() < 1.0) { 8.0 } else { 2.0 };
             let rounding = egui::Rounding { nw: round(rect.left_top()), ne: round(rect.right_top()), sw: round(rect.left_bottom()), se: round(rect.right_bottom()) };
@@ -8476,6 +8501,17 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_warm_rows_approaching_the_view() {
+        let view = Rect::from_min_size(pos2(0.0, 500.0), vec2(300.0, 200.0));
+        assert!(approaching(view, -3.0, 410.0, 80.0));
+        assert!(approaching(view, 3.0, 710.0, 80.0));
+        assert!(!approaching(view, 0.0, 710.0, 80.0));
+        assert!(!approaching(view, -3.0, 710.0, 80.0));
+        assert!(!approaching(view, 3.0, 690.0, 80.0));
+        assert!(!approaching(view, 3.0, 910.0, 80.0));
+    }
 
     #[test]
     fn compact_rows_keep_their_text_inside_a_narrow_panel() {

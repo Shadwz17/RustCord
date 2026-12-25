@@ -2053,56 +2053,22 @@ pub fn menu_media(ctx: &egui::Context) -> Option<(String, String)> {
 }
 
 /// A clickable picture in chat of `size` (a GIF plays: see [`chat_anim`]). While it loads, Discord's blurred preview of it
-/// (`placeholder`) fills its place, or a quiet grey box, instead of a spinner;
-/// when it arrives it fades in over that preview (95 % in 0.2 s), unless it
-/// was already loaded or motion is off.
+/// (`placeholder`) fills its place until the first frame with a texture.
 pub fn media_image(ui: &mut Ui, url: &str, size: egui::Vec2, rounding: f32, placeholder: Option<&str>) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let url = chat_anim(ui, rect, url);
-    let ready = matches!(egui::Image::new(url.as_str()).load_for_size(ui.ctx(), size), Ok(egui::load::TexturePoll::Ready { .. }));
-    let fade = egui::Id::new(("media_fade", url.as_str()));
-    if ready {
-        let alpha = media_fade_in(ui, fade);
-        if alpha < 1.0 {
-            ui.painter().add(media_stand_in(ui.ctx(), rect, rounding, placeholder));
-        }
-        egui::Image::new(url).rounding(rounding).tint(Color32::WHITE.gamma_multiply(alpha)).paint_at(ui, rect);
+    // Measuring a message mustn't queue downloads for the whole history.
+    if !ui.is_rect_visible(rect) {
         return resp;
     }
-    // (Waiting for it: it fades in when it comes.)
-    ui.ctx().data_mut(|d| d.insert_temp(fade, f64::NAN));
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().add(media_stand_in(ui.ctx(), rect, rounding, placeholder));
-    resp
-}
-
-/// How far a picture that just arrived has faded in (kept under `fade`): 1
-/// once it's done, or when nothing was waiting for it.
-fn media_fade_in(ui: &Ui, fade: egui::Id) -> f32 {
-    let Some(since) = ui.ctx().data(|d| d.get_temp::<f64>(fade)) else { return 1.0 };
-    let now = ui.input(|i| i.time);
-    let t = if since.is_nan() {
-        // It was waiting and is here: the fade starts now.
-        if !animating() {
-            ui.ctx().data_mut(|d| d.remove::<f64>(fade));
-            return 1.0;
-        }
-        ui.ctx().data_mut(|d| d.insert_temp(fade, now));
-        0.0
+    let url = chat_anim(ui, rect, url);
+    if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), size) {
+        egui::Image::from_texture(texture).rounding(rounding).paint_at(ui, rect);
     } else {
-        (now - since) as f32
-    };
-    let (p, done) = motion::Spring::FADE.progress(t);
-    if done {
-        ui.ctx().data_mut(|d| d.remove::<f64>(fade));
-        return 1.0;
+        ui.painter().add(media_stand_in(ui.ctx(), rect, rounding, placeholder));
     }
-    ui.ctx().request_repaint();
-    p.clamp(0.0, 1.0)
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// What stands in for a picture that isn't here (or is fading in): its
-/// blurred preview, or a quiet grey box.
 fn media_stand_in(ctx: &egui::Context, rect: Rect, rounding: f32, placeholder: Option<&str>) -> egui::Shape {
     match placeholder.and_then(|p| thumb_texture(ctx, p)) {
         Some(texture) => {
@@ -2118,13 +2084,16 @@ fn media_stand_in(ctx: &egui::Context, rect: Rect, rounding: f32, placeholder: O
 /// Paint an image filling `rect`, cropped to keep its proportions (CSS
 /// `object-fit: cover`, how Discord shows banners).
 pub fn paint_cover(ui: &Ui, rect: Rect, uri: &str, rounding: egui::Rounding) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let img = egui::Image::new(uri);
     if let Ok(egui::load::TexturePoll::Ready { texture }) = img.load_for_size(ui.ctx(), rect.size()) {
         let (tw, th) = (texture.size.x.max(1.0), texture.size.y.max(1.0));
         let scale = (rect.width() / tw).max(rect.height() / th);
         let (vw, vh) = ((rect.width() / scale / tw).min(1.0), (rect.height() / scale / th).min(1.0));
         let uv = Rect::from_min_max(pos2((1.0 - vw) / 2.0, (1.0 - vh) / 2.0), pos2((1.0 + vw) / 2.0, (1.0 + vh) / 2.0));
-        img.uv(uv).rounding(rounding).paint_at(ui, rect);
+        egui::Image::from_texture(texture).uv(uv).rounding(rounding).paint_at(ui, rect);
     }
 }
 
@@ -2969,6 +2938,9 @@ pub fn paint_tag_chip(ui: &Ui, painter: &egui::Painter, left: f32, y: f32, tag: 
 
 /// Round avatar (image if available, otherwise a coloured initial).
 pub fn paint_avatar(ui: &Ui, rect: Rect, url: Option<String>, name: &str) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let r = rect.width() / 2.0;
     match url {
         Some(url) => egui::Image::new(url).texture_options(SMOOTH).rounding(r).paint_at(ui, rect),
@@ -4087,5 +4059,52 @@ mod contained_tests {
         assert_eq!(contained(cell, vec2(96.0, 48.0)), Rect::from_min_size(pos2(10.0, 30.0), vec2(40.0, 20.0)));
         assert_eq!(contained(cell, vec2(24.0, 96.0)), Rect::from_min_size(pos2(25.0, 20.0), vec2(10.0, 40.0)));
         assert_eq!(contained(cell, vec2(0.0, 96.0)), cell);
+    }
+}
+
+#[cfg(test)]
+mod media_tests {
+    use super::*;
+    use egui::load::{SizeHint, SizedTexture, TextureLoadResult, TextureLoader, TexturePoll};
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+    #[derive(Default)]
+    struct Pictures(AtomicUsize);
+
+    impl TextureLoader for Pictures {
+        fn id(&self) -> &str { "test pictures" }
+        fn load(&self, _: &egui::Context, _: &str, _: egui::TextureOptions, _: SizeHint) -> TextureLoadResult {
+            if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Ok(TexturePoll::Pending { size: None });
+            }
+            Ok(TexturePoll::Ready { texture: SizedTexture::new(egui::TextureId::User(42), vec2(64.0, 64.0)) })
+        }
+        fn forget(&self, _: &str) {}
+        fn forget_all(&self) {}
+        fn byte_size(&self) -> usize { 0 }
+    }
+
+    #[test]
+    fn partially_visible_picture_is_opaque_on_its_first_ready_frame() {
+        let ctx = egui::Context::default();
+        let pictures = Arc::new(Pictures::default());
+        ctx.add_texture_loader(pictures.clone());
+        for frame in 1..=2 {
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_clip_rect(Rect::from_min_size(ui.cursor().min, vec2(100.0, 4.0)));
+                    media_image(ui, "bytes://visible", vec2(64.0, 64.0), 4.0, None);
+                    for _ in 0..100 {
+                        let rect = media_image(ui, "bytes://hidden", vec2(64.0, 64.0), 4.0, None).rect;
+                        paint_avatar(ui, rect, Some("bytes://avatar".into()), "");
+                        paint_cover(ui, rect, "bytes://cover", egui::Rounding::ZERO);
+                    }
+                });
+            });
+            assert_eq!(pictures.0.load(Ordering::Relaxed), frame);
+            let sharp = output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                if r.fill_texture_id == egui::TextureId::User(42) && r.fill == Color32::WHITE));
+            assert_eq!(sharp, frame == 2);
+        }
     }
 }
