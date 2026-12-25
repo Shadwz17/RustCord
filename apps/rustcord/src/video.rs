@@ -13,7 +13,7 @@ use eframe::egui::{
     load::{BytesPoll, ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint},
     ColorImage,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -641,9 +641,9 @@ enum State {
     Decoding,
     /// Decoded, and when it last played (see [`IDLE`]).
     Ready(Arc<Clip>, Instant),
-    /// Its frames were released: the still, and whether the clip is wanted
-    /// again and being decoded.
-    Released(Arc<Clip>, bool),
+    /// Keep the last play time when reducing a clip to its first frame.
+    /// The texture may already have gone by the time the decoder finishes.
+    Released { still: Arc<Clip>, played: Instant, decoding: bool },
     Failed(String),
 }
 
@@ -667,7 +667,7 @@ pub fn install(ctx: &egui::Context) {
             let Some((key, bytes)) = job else { return };
             // Forgotten while it waited (its picker or popout closed, the
             // memory flush): not decoded at all.
-            let wanted = LOADER.get().and_then(|l| l.clips.lock().ok()).is_some_and(|c| matches!(c.get(&key), Some(State::Decoding | State::Released(_, true))));
+            let wanted = LOADER.get().and_then(|l| l.clips.lock().ok()).is_some_and(|c| matches!(c.get(&key), Some(State::Decoding | State::Released { decoding: true, .. })));
             if !wanted {
                 continue;
             }
@@ -701,7 +701,7 @@ pub fn install(ctx: &egui::Context) {
             if let Some(l) = LOADER.get() {
                 if let Ok(mut c) = l.clips.lock() {
                     // Only if not forgotten meanwhile.
-                    if matches!(c.get(&key), Some(State::Decoding | State::Released(_, true))) {
+                    if matches!(c.get(&key), Some(State::Decoding | State::Released { decoding: true, .. })) {
                         c.insert(key, state);
                     }
                 }
@@ -817,7 +817,12 @@ fn frame_of(ctx: &egui::Context, url: &str, playing: bool, own_clock: Option<(u6
                 }
                 Look::Clip(c.clone(), false)
             }
-            Some(State::Released(c, decoding)) => Look::Clip(c.clone(), playing && !*decoding),
+            Some(State::Released { still, played, decoding }) => {
+                if playing {
+                    *played = Instant::now();
+                }
+                Look::Clip(still.clone(), playing && !*decoding)
+            }
             // Not playing (the window isn't focused, animations are off, the
             // pointer isn't on it): the caller shows its still. Nothing is
             // downloaded or decoded for a clip until it is actually to play;
@@ -937,6 +942,10 @@ impl Drop for InFlight {
 /// decoded, and as its frames come).
 pub fn release_idle() {
     let Some(loader) = LOADER.get() else { return };
+    release_idle_for(loader);
+}
+
+fn release_idle_for(loader: &VideoLoader) {
     let Ok(mut clips) = loader.clips.lock() else { return };
     // (Clips only glimpsed in passing, never started.)
     clips.retain(|_, s| !matches!(s, State::Wanted(since, _) if since.elapsed() >= IDLE));
@@ -948,7 +957,7 @@ pub fn release_idle() {
             continue;
         }
         if played.elapsed() >= IDLE {
-            *state = State::Released(Arc::new(clip.still()), false);
+            *state = State::Released { still: Arc::new(clip.still()), played: *played, decoding: false };
             continue;
         }
         kept += clip.byte_size();
@@ -962,21 +971,39 @@ pub fn release_idle() {
             break;
         }
         if let Some(state) = clips.get_mut(&key) {
-            if let State::Ready(clip, _) = state {
+            if let State::Ready(clip, played) = state {
                 kept -= clip.byte_size();
-                *state = State::Released(Arc::new(clip.still()), false);
+                *state = State::Released { still: Arc::new(clip.still()), played: *played, decoding: false };
             }
         }
     }
 }
 
+/// A popout can lose its textures before its clips go idle. Those clips
+/// will never appear in a later list of evicted textures.
+pub fn prune_detached(textured: &HashSet<String>, ttl: Duration) {
+    if let Some(loader) = LOADER.get() {
+        loader.prune_detached(textured, ttl);
+    }
+}
+
 impl VideoLoader {
+    fn prune_detached(&self, textured: &HashSet<String>, ttl: Duration) {
+        let Ok(mut clips) = self.clips.lock() else { return };
+        clips.retain(|key, state| match state {
+            State::Released { decoding: false, played, .. } | State::Ready(_, played) => {
+                played.elapsed() < ttl || textured.contains(key)
+            }
+            _ => true,
+        });
+    }
+
     /// Decode a released clip again. Its file may have to come back from
     /// disk first: then this is simply tried again on the next frame.
     fn redecode(&self, ctx: &egui::Context, url: &str) {
         let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(clip_source(url)) else { return };
         let Ok(mut clips) = self.clips.lock() else { return };
-        let Some(State::Released(_, decoding)) = clips.get_mut(url) else { return };
+        let Some(State::Released { decoding, .. }) = clips.get_mut(url) else { return };
         if *decoding {
             return;
         }
@@ -995,7 +1022,7 @@ impl ImageLoader for VideoLoader {
         {
             let clips = self.clips.lock().map_err(|_| LoadError::Loading("poisoned".into()))?;
             match clips.get(base) {
-                Some(State::Ready(c, _) | State::Released(c, _)) => {
+                Some(State::Ready(c, _) | State::Released { still: c, .. }) => {
                     return Ok(ImagePoll::Ready { image: c.image(idx) });
                 }
                 Some(State::Decoding) => return Ok(ImagePoll::Pending { size: None }),
@@ -1040,7 +1067,7 @@ impl ImageLoader for VideoLoader {
             .map(|c| {
                 c.values()
                     .map(|s| match s {
-                        State::Ready(clip, _) | State::Released(clip, _) => clip.byte_size(),
+                        State::Ready(clip, _) | State::Released { still: clip, .. } => clip.byte_size(),
                         _ => 0,
                     })
                     .sum()
@@ -2590,6 +2617,34 @@ fn triangle_taps(from: usize, to: usize) -> Vec<(usize, Vec<f32>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_clips_without_textures_expire_but_warm_and_visible_stills_survive() {
+        let loader = VideoLoader::default();
+        let ttl = Duration::from_secs(45);
+        let old = Instant::now() - ttl;
+        let frame = || Arc::new(ColorImage::new([2, 2], egui::Color32::RED));
+        let clip = || Arc::new(Clip { frames: vec![frame(), frame()], packed: Frames::default(), ends_ms: vec![40, 80] });
+        let mut clips = loader.clips.lock().unwrap();
+        clips.insert("closed".into(), State::Ready(clip(), old));
+        clips.insert("visible".into(), State::Ready(clip(), old));
+        clips.insert("recent".into(), State::Ready(clip(), Instant::now() - IDLE));
+        clips.insert("playing".into(), State::Ready(clip(), Instant::now()));
+        clips.insert("loading".into(), State::Decoding);
+        clips.insert("resuming".into(), State::Released { still: Arc::new(clip().still()), played: old, decoding: true });
+        drop(clips);
+
+        release_idle_for(&loader);
+        loader.prune_detached(&HashSet::from(["visible".into()]), ttl);
+        let clips = loader.clips.lock().unwrap();
+        assert!(!clips.contains_key("closed"));
+        for key in ["visible", "recent"] {
+            assert!(matches!(clips.get(key), Some(State::Released { still, .. }) if still.len() == 1));
+        }
+        assert!(matches!(clips.get("playing"), Some(State::Ready(c, _)) if c.len() == 2));
+        assert!(matches!(clips.get("loading"), Some(State::Decoding)));
+        assert!(matches!(clips.get("resuming"), Some(State::Released { decoding: true, .. })));
+    }
 
     /// Files whose audio tracks each have their own sample rate, one track
     /// marked enabled: that one plays, like in Discord. The last file also has

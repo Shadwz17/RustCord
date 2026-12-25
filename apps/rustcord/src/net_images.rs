@@ -439,6 +439,12 @@ impl LruTextures {
         let mut gone_clips = HashSet::new();
         let still_used: HashSet<String> = {
             let mut cache = self.cache.lock().expect("textures");
+            // Closing a popout only drops textures. No clip keys are needed.
+            if !clips {
+                let before = cache.len();
+                cache.retain(|(uri, _), tex| !drop(uri, tex));
+                return before - cache.len();
+            }
             cache.retain(|(uri, _), tex| {
                 let keep = !drop(uri, tex);
                 if !keep {
@@ -453,11 +459,10 @@ impl LruTextures {
             });
             cache.iter().filter_map(|((u, _), tex)| if tex.frame.is_some() { Some(u.clone()) } else { gif_base(u).map(String::from) }).collect()
         };
-        if clips {
-            for b in gone_clips.difference(&still_used) {
-                Self::forget_decoded(ctx, b);
-            }
+        for b in gone_clips.difference(&still_used) {
+            Self::forget_decoded(ctx, b);
         }
+        crate::video::prune_detached(&still_used, TEXTURE_TTL);
         gone
     }
 }
