@@ -676,25 +676,28 @@ fn with_popout_shadow(card: egui::Shape, rect: Rect) -> egui::Shape {
 /// One of the round buttons in a card's banner (32 px, black 56% with a
 /// white-8% edge, like Discord's).
 fn banner_button(ui: &mut Ui, rect: Rect, id: egui::Id, glyph: Option<&str>, tip: &str) -> egui::Response {
-    card_button(ui, rect, id, glyph, tip, true)
+    card_button(ui, rect, id, glyph, tip, None)
 }
 
 /// A 32 px icon button: round in a banner, or Discord's square secondary
 /// button (--background-mod-subtle, 8 px corners) in the full profile.
-fn card_button(ui: &mut Ui, rect: Rect, id: egui::Id, glyph: Option<&str>, tip: &str, round: bool) -> egui::Response {
+fn card_button(ui: &mut Ui, rect: Rect, id: egui::Id, glyph: Option<&str>, tip: &str, square_ink: Option<Color32>) -> egui::Response {
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if round {
-        ui.painter().circle(rect.center(), 16.0, Color32::from_black_alpha(143), Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
+    let ink = if let Some(ink) = square_ink {
+        let fill = ink.gamma_multiply(if resp.hovered() { 0.19 } else { 0.10 });
+        ui.painter().rect(rect, 8.0, fill, Stroke::new(1.0_f32, ink.gamma_multiply(0.08)));
+        ink
     } else {
-        let fill = if resp.hovered() { overlay(0.2) } else { overlay(0.12) };
-        ui.painter().rect(rect, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 10)));
-    }
+        ui.painter().circle(rect.center(), 16.0, Color32::from_black_alpha(143), Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
+        Color32::WHITE
+    };
     match glyph {
         Some(g) => {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, g, icon_font(16.0), Color32::WHITE);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, g, icon_font(16.0), ink);
         }
         None => {
             egui::Image::new(egui::ImageSource::Bytes { uri: "bytes://user-check.svg".into(), bytes: egui::load::Bytes::Static(USER_CHECK_SVG.as_bytes()) })
+                .tint(ink)
                 .paint_at(ui, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)));
         }
     }
@@ -872,14 +875,14 @@ impl RustCord {
 
     /// Friend (opens "Remove Friend", asked twice) / Add Friend / request
     /// sent, as a banner circle or the full profile's square button.
-    fn friend_button(&self, ui: &mut Ui, rect: Rect, user: Id, kind: CardKind, out: &mut CardOut) {
+    fn friend_button(&self, ui: &mut Ui, rect: Rect, user: Id, kind: CardKind, card_ink: Color32, out: &mut CardOut) {
         let t = &self.theme;
-        let round = kind != CardKind::Full;
+        let square_ink = (kind == CardKind::Full).then_some(card_ink);
         // (Per card: the popout and the DM panel can show the same person at once.)
         let fid = egui::Id::new(("profile_friend", user.0, kind as u8));
         match self.store.relationships.get(&user).map(|r| r.kind) {
             Some(1) => {
-                let resp = card_button(ui, rect, fid, None, "Friend", round);
+                let resp = card_button(ui, rect, fid, None, "Friend", square_ink);
                 // Discord's menu beside the button, 8 px away: "Remove Friend"
                 // (which asks before it does anything).
                 let menu = fid.with("menu");
@@ -903,11 +906,11 @@ impl RustCord {
                 }
             }
             Some(4) => {
-                card_button(ui, rect, fid, Some(icon::USER_PLUS), "Friend Request Sent", round);
+                card_button(ui, rect, fid, Some(icon::USER_PLUS), "Friend Request Sent", square_ink);
             }
             Some(2) => {}
             _ => {
-                if card_button(ui, rect, fid, Some(icon::USER_PLUS), "Add Friend", round).clicked() {
+                if card_button(ui, rect, fid, Some(icon::USER_PLUS), "Add Friend", square_ink).clicked() {
                     out.friend = Some(true);
                 }
             }
@@ -1384,7 +1387,7 @@ impl RustCord {
             // (Apps can't be friends: theirs has "More" alone.)
             if !is_me && !user.bot {
                 let friend = Rect::from_min_size(pos2(more.left() - 40.0, top), vec2(32.0, 32.0));
-                self.friend_button(ui, friend, user.id, kind, &mut out);
+                self.friend_button(ui, friend, user.id, kind, t.header_primary, &mut out);
             }
             // (Discord's menu opens beside the button, 8 px away.)
             if banner_button(ui, more, egui::Id::new(("profile_more", user.id.0, kind as u8)), Some(icon::MORE), "More").clicked() {
@@ -1710,11 +1713,14 @@ impl RustCord {
                         if ui.cursor().left() > ui.max_rect().left() + 1.0 && ui.available_size_before_wrap().x < badges_w {
                             ui.end_row();
                         }
+                        // Only the chip sits on the profile gradient. Tooltips and
+                        // the full list open on the app's floating surface.
+                        let popup_t = &self.theme;
                         let rustcord_badge = |ui: &mut Ui| {
                             if let Some(m) = &rustcord {
                                 let r = ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(20.0, 20.0)).sense(Sense::hover()));
                                 if r.hovered() {
-                                    super::badges::rustcord_tooltip_above(ui, r.rect, t, m);
+                                    super::badges::rustcord_tooltip_above(ui, r.rect, popup_t, m);
                                 }
                             }
                         };
@@ -1732,7 +1738,7 @@ impl RustCord {
                                         let Some(icon) = b.small_icon() else { continue };
                                         let r = ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(20.0, 20.0)).sense(Sense::click()));
                                         if r.hovered() {
-                                            super::badges::tooltip_above(ui, r.rect, t, b);
+                                            super::badges::tooltip_above(ui, r.rect, popup_t, b);
                                         }
                                         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
                                         if r.clicked() && is_me {
@@ -1744,7 +1750,7 @@ impl RustCord {
                                     rustcord_badge(ui);
                                     if rich.len() > SHOWN && badge_overflow(ui, t, rich.len() - SHOWN, (!is_me).then_some(user.id), |ui, all| {
                                         for b in &rich[if all { 0 } else { SHOWN }..] {
-                                            super::badges::tooltip_row(ui, t, b);
+                                            super::badges::tooltip_row(ui, popup_t, b);
                                         }
                                         if all {
                                             rustcord_badge(ui);
@@ -1756,7 +1762,7 @@ impl RustCord {
                                 }
                                 for (i, b) in badges.iter().take(SHOWN).enumerate() {
                                     let r = ui.add(egui::Image::new(b.icon_url()).fit_to_exact_size(vec2(20.0, 20.0)).sense(Sense::click()));
-                                    let r = r.on_hover_ui(|ui| badge_tooltip(ui, t, b)).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let r = r.on_hover_ui(|ui| badge_tooltip(ui, popup_t, b)).on_hover_cursor(egui::CursorIcon::PointingHand);
                                     if r.clicked() {
                                         // Yours open Discord's "Your badges" window; others' open their link.
                                         if is_me {
@@ -1771,7 +1777,7 @@ impl RustCord {
                                     for b in &badges[if all { 0 } else { SHOWN }..] {
                                         ui.horizontal(|ui| {
                                             ui.add(egui::Image::new(b.icon_url()).fit_to_exact_size(vec2(18.0, 18.0)));
-                                            ui.label(RichText::new(badge_text(b)).size(13.0).color(t.header_primary));
+                                            ui.label(RichText::new(badge_text(b)).size(13.0).color(popup_t.header_primary));
                                         });
                                     }
                                     if all {
@@ -1831,14 +1837,14 @@ impl RustCord {
                             out.friend = Some(true);
                         }
                         let (mr, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                        out.message |= card_button(ui, mr, egui::Id::new(("profile_message_full", user.id.0)), Some(icon::MESSAGE), "Message", false).clicked();
+                        out.message |= card_button(ui, mr, egui::Id::new(("profile_message_full", user.id.0)), Some(icon::MESSAGE), "Message", Some(t.header_primary)).clicked();
                     } else {
                         out.message |= primary(ui, icon::MESSAGE, "Message").clicked();
                         let (fr, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                        self.friend_button(ui, fr, user.id, kind, &mut out);
+                        self.friend_button(ui, fr, user.id, kind, t.header_primary, &mut out);
                     }
                     let (mr, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                    if card_button(ui, mr, egui::Id::new(("profile_more_full", user.id.0)), Some(icon::MORE), "More", false).clicked() {
+                    if card_button(ui, mr, egui::Id::new(("profile_more_full", user.id.0)), Some(icon::MORE), "More", Some(t.header_primary)).clicked() {
                         out.more = Some(pos2(mr.right() + 8.0, mr.top()));
                     }
                 });
@@ -4704,6 +4710,28 @@ mod tests {
         assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(3)))), now), ClearAfter::Hours4);
         assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(5)))), now), ClearAfter::Today);
         assert_eq!(ClearAfter::initial(Some(&status(Some(tomorrow))), now), ClearAfter::Today);
+    }
+
+    #[test]
+    fn square_profile_icons_follow_the_card_while_banner_icons_stay_white() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts.families.insert(icon_font(16.0).family, fallback);
+        ctx.set_fonts(fonts);
+        let light_ink = plain_theme(false).header_primary;
+        let dark_ink = plain_theme(true).header_primary;
+        assert_ne!(light_ink, dark_ink);
+        for (square, expected) in [(Some(light_ink), light_ink), (Some(dark_ink), dark_ink), (None, Color32::WHITE)] {
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                    card_button(ui, r, ui.id(), Some(icon::MORE), "More", square);
+                });
+            });
+            assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(text)
+                if text.galley.text() == icon::MORE && text.galley.job.sections[0].format.color == expected)));
+        }
     }
 
     #[test]
