@@ -2101,19 +2101,14 @@ impl RustCord {
             let top = guild.map(|g| self.store.my_top_role(g)).unwrap_or(RoleRank::NONE);
             let can_edit = |r: &discord::model::Role| manage.is_some() && !r.managed && RoleRank::of(r) < top;
             if edit.is_none() && member.is_some() && (!guild_roles.is_empty() || manage.is_some()) {
-                // Discord: a person's popout lists them without a heading;
-                // an app's and the full profile say "Roles".
                 if kind == CardKind::Full {
                     ui.add_space(24.0);
                     heading(ui, t, crate::i18n::tr("Roles"));
-                    ui.add_space(6.0);
-                } else if user.bot {
+                } else {
                     ui.add_space(12.0);
                     ui.label(bold(crate::i18n::tr("Roles")).size(12.0).color(t.header_primary));
-                    ui.add_space(10.0);
-                } else {
-                    ui.add_space(14.0);
                 }
+                ui.add_space(6.0);
                 let open_id = egui::Id::new(("roles_open", user.id.0, guild.map(|g| g.0)));
                 let adding_id = egui::Id::new(("roles_adding", user.id.0, guild.map(|g| g.0)));
                 let show_all = !expandable || self.rencord.enabled(rencord::plugins::always_expand_roles::ID).is_some() || ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
