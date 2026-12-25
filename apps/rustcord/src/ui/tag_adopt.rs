@@ -60,16 +60,16 @@ pub fn chat_preview(ui: &Ui, p: &Painter, t: &Theme, card: Rect, chip: impl FnOn
 /// badge image, 2 px, the letters in semibold. Returns its width.
 pub fn tag_chip(ui: &Ui, p: &Painter, t: &Theme, at: Pos2, tag: &str, badge: Option<&str>, badge_px: f32, font_px: f32) -> f32 {
     let font = bold_font(font_px);
-    let galley = p.layout_no_wrap(tag.to_string(), font, t.text_normal);
+    let text_w = super::text_emoji_width(ui, tag, &font);
     let h = 16.0_f32.max(badge_px + 2.0);
     let badge_w = if badge.is_some() { badge_px + 2.0 } else { 0.0 };
-    let r = Rect::from_min_size(at, vec2(4.0 + badge_w + galley.size().x + 4.0, h));
+    let r = Rect::from_min_size(at, vec2(4.0 + badge_w + text_w + 4.0, h));
     p.rect_filled(r, 4.0, rgba(151, 151, 159, 61));
     if let Some(b) = badge {
         let img = Rect::from_min_size(pos2(r.left() + 4.0, r.center().y - badge_px / 2.0), vec2(badge_px, badge_px));
         egui::Image::new(b.to_string()).tint(Color32::WHITE.gamma_multiply(p.opacity())).paint_at(ui, img);
     }
-    p.galley(pos2(r.left() + 4.0 + badge_w, r.center().y - galley.size().y / 2.0), galley, t.text_normal);
+    super::paint_text_emoji(ui, p, pos2(r.left() + 4.0 + badge_w, r.center().y), tag, font, t.text_normal);
     r.width()
 }
 

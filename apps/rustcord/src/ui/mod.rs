@@ -1783,7 +1783,7 @@ pub fn emoji_text_edit(ui: &mut Ui, text: &mut String, multiline: bool, font: Fo
     };
     let edit = style(if multiline { egui::TextEdit::multiline(text) } else { egui::TextEdit::singleline(text) });
     let out = edit.font(font.clone()).text_color(color).layouter(&mut layouter).show(ui);
-    paint_emoji_gaps(ui, &out, gap);
+    paint_emoji_gaps(ui, &out.galley, out.galley_pos, out.text_clip_rect, gap);
     out
 }
 
@@ -1867,25 +1867,25 @@ fn emoji_gap_layout(ui: &Ui, text: &str, font: &FontId, color: Color32, gap: f32
 }
 
 /// The emoji pictures over the gaps [`emoji_gap_layout`] left.
-fn paint_emoji_gaps(ui: &Ui, out: &egui::text_edit::TextEditOutput, gap: f32) {
-    let chars: Vec<char> = out.galley.text().chars().collect();
+fn paint_emoji_gaps(ui: &Ui, galley: &egui::Galley, origin: egui::Pos2, clip: Rect, gap: f32) {
+    let chars: Vec<char> = galley.text().chars().collect();
     let spans = field_emoji_spans(&chars);
     if spans.is_empty() {
         return;
     }
     // Char index → (glyph x, row rect), in the galley's coordinates.
     let mut glyphs: Vec<(f32, Rect)> = Vec::new();
-    for row in &out.galley.rows {
+    for row in &galley.rows {
         glyphs.extend(row.glyphs.iter().map(|g| (g.pos.x, row.rect)));
         if row.ends_with_newline {
             glyphs.push((row.rect.right(), row.rect));
         }
     }
-    let painter = ui.painter().with_clip_rect(out.text_clip_rect.intersect(ui.clip_rect()));
+    let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
     for (start, n) in spans {
         let Some(&(x, row)) = glyphs.get(start) else { continue };
         let size = gap - 2.0;
-        let r = Rect::from_min_size(out.galley_pos + vec2(x - gap + 1.0, row.center().y - size / 2.0), vec2(size, size));
+        let r = Rect::from_min_size(origin + vec2(x - gap + 1.0, row.center().y - size / 2.0), vec2(size, size));
         if !painter.clip_rect().intersects(r) {
             continue;
         }

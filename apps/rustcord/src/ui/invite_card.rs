@@ -156,6 +156,28 @@ fn card_header(ui: &Ui, t: &Theme, at: egui::Pos2, s: &str, width: f32, strong: 
     ui.painter().galley(at, g, color);
 }
 
+fn invite_badge(features: &[String]) -> Option<super::guild_badge::GuildBadge> {
+    use super::guild_badge::GuildBadge;
+    let has = |flag: &str| features.iter().any(|f| f == flag);
+    match (has("VERIFIED"), has("PARTNERED")) {
+        (true, true) => Some(GuildBadge::VerifiedPartnered),
+        (true, false) => Some(GuildBadge::Verified),
+        (false, true) => Some(GuildBadge::Partnered),
+        _ => None,
+    }
+}
+
+fn invite_title(ui: &Ui, t: &Theme, at: egui::Pos2, title: &str, width: f32, features: &[String]) -> f32 {
+    let mut left = at;
+    if let Some(badge) = invite_badge(features).filter(|_| width >= 40.0) {
+        super::guild_badge::paint(ui.painter(), t, at + vec2(9.0, 0.0), badge, false);
+        left.x += 22.0;
+    }
+    let font = bold_font(16.0);
+    let shown = super::elide_text_emoji(ui, title, &font, (width - (left.x - at.x)).max(0.0));
+    super::paint_text_emoji(ui, ui.painter(), left, &shown, font, t.header_primary).right()
+}
+
 /// "N Online  N Members" with Discord's dots.
 fn counts(ui: &Ui, at: egui::Pos2, online: u64, members: u64, color: Color32, width: f32) -> f32 {
     let p = ui.painter();
@@ -474,9 +496,11 @@ impl RustCord {
             "Join"
         };
         // Measured first: the card is painted in one piece.
-        let name = line(ui, p.name.clone(), bold_font(16.0), t.header_primary, inner - if p.tag.is_some() { 70.0 } else { 0.0 });
-        let description = (!p.description.is_empty()).then(|| text(ui, p.description.clone(), FontId::proportional(14.0), t.header_secondary, inner));
-        let traits = trait_rows(ui, t, &p.traits, inner);
+        let description = (!p.description.is_empty()).then(|| {
+            let job = super::emoji_gap_layout(ui, &p.description, &FontId::proportional(14.0), t.header_secondary, 16.0, inner);
+            ui.fonts(|f| f.layout_job(job))
+        });
+        let traits = trait_rows(ui, &p.traits, inner);
         let mut body = 0.0;
         if let Some(d) = &description {
             body += d.size().y;
@@ -510,10 +534,27 @@ impl RustCord {
         // Header.
         let mut y = banner.bottom() + 36.0 + 8.0;
         let x = rect.left() + 16.0;
-        let name_w = name.size().x;
-        ui.painter().galley(pos2(x, y), name, t.header_primary);
-        if let Some(tag) = p.tag.as_deref() {
-            super::tag_adopt::tag_chip(ui, ui.painter(), t, pos2(x + name_w + 6.0, y + 2.0), tag, p.badge_url().as_deref(), 14.0, 12.0);
+        // Only show friends whose membership is already known. An invite's
+        // approximate member count alone tells us nothing about identities.
+        if member && inner >= 150.0 && ui.is_rect_visible(frame) && !crate::streamer::hides_personal() {
+            let friends = self.store.relationships.iter()
+                .filter(|(_, r)| r.kind == 1 && !r.user_ignored)
+                .filter(|(id, _)| self.store.members.contains_key(&(p.id, **id)))
+                .filter_map(|(id, r)| self.store.users.get(id).or(r.user.as_ref()));
+            for (i, user) in friends.take(3).enumerate() {
+                let centre = pos2(frame.right() + 22.0 + i as f32 * 19.0, banner.bottom() + 19.0);
+                ui.painter().circle_filled(centre, 14.0, t.surface_high);
+                super::paint_avatar(ui, Rect::from_center_size(centre, vec2(24.0, 24.0)), Some(user.avatar_or_default(64)), &user.username);
+            }
+        }
+        let badge = p.badge_url();
+        let tag = p.tag.as_deref().map(|tag| {
+            let width = super::text_emoji_width(ui, tag, &bold_font(12.0)) + 14.0 + if badge.is_some() { 16.0 } else { 0.0 };
+            (tag, width)
+        }).filter(|(_, width)| inner - width >= 48.0);
+        let right = invite_title(ui, t, pos2(x, y + 10.0), &p.name, inner - tag.map_or(0.0, |(_, w)| w), features);
+        if let Some((tag, _)) = tag {
+            super::tag_adopt::tag_chip(ui, ui.painter(), t, pos2(right + 6.0, y + 2.0), tag, badge.as_deref(), 14.0, 12.0);
         }
         y += 20.0 + 4.0;
         counts(ui, pos2(x, y), p.online_count, p.member_count, t.header_secondary, inner);
@@ -523,6 +564,7 @@ impl RustCord {
         // Body.
         if let Some(d) = description {
             let dh = d.size().y;
+            super::paint_emoji_gaps(ui, &d, pos2(x, y), rect, 16.0);
             ui.painter().galley(pos2(x, y), d, t.header_secondary);
             y += dh + 16.0;
         }
@@ -536,8 +578,9 @@ impl RustCord {
                     egui::Image::new(u).paint_at(ui, Rect::from_min_size(pos2(tx, chip.top() + 5.0), vec2(16.0, 16.0)));
                     tx += 20.0;
                 }
-                let g = line(ui, tr.label.clone(), FontId::proportional(14.0), t.text_normal, chip.right() - 8.0 - tx);
-                ui.painter().galley(pos2(tx, chip.center().y - g.size().y / 2.0), g, t.text_normal);
+                let font = FontId::proportional(14.0);
+                let label = super::elide_text_emoji(ui, &tr.label, &font, (chip.right() - 8.0 - tx).max(0.0));
+                super::paint_text_emoji(ui, ui.painter(), pos2(tx, chip.center().y), &label, font, t.text_normal);
                 cx += cw + 4.0;
             }
             y += 30.0;
@@ -599,7 +642,7 @@ impl RustCord {
             (Some(c), true) => (c.name.clone().unwrap_or_default(), Some(crate::i18n::trf("in {guildName}", &[("guildName", &g.name)]))),
             _ => (g.name.clone(), None),
         };
-        ui.painter().galley(pos2(info_x, row + 8.0), line(ui, title, bold_font(16.0), t.header_primary, info_w), t.header_primary);
+        invite_title(ui, t, pos2(info_x, row + 18.0), &title, info_w, if voice { &[] } else { &g.features });
         let detail_y = row + 8.0 + 22.0;
         match detail_channel {
             Some(s) => {
@@ -913,12 +956,12 @@ impl RustCord {
 
 /// Discord's traits as chips, laid out in at most two rows of `width`:
 /// each (trait, chip width).
-fn trait_rows<'a>(ui: &Ui, t: &Theme, traits: &'a [discord::model::GuildTrait], width: f32) -> Vec<Vec<(&'a discord::model::GuildTrait, f32)>> {
+fn trait_rows<'a>(ui: &Ui, traits: &'a [discord::model::GuildTrait], width: f32) -> Vec<Vec<(&'a discord::model::GuildTrait, f32)>> {
     let mut rows: Vec<Vec<(&discord::model::GuildTrait, f32)>> = Vec::new();
     let mut x = 0.0;
     for tr in traits {
         let has_emoji = tr.emoji_id.is_some() || tr.emoji_name.is_some();
-        let cw = (text(ui, tr.label.clone(), FontId::proportional(14.0), t.text_normal, f32::INFINITY).size().x + 16.0 + if has_emoji { 20.0 } else { 0.0 }).min(width);
+        let cw = (super::text_emoji_width(ui, &tr.label, &FontId::proportional(14.0)) + 16.0 + if has_emoji { 20.0 } else { 0.0 }).min(width);
         if rows.is_empty() || x + cw > width {
             if rows.len() == 2 {
                 break;
@@ -991,4 +1034,18 @@ fn bad_card(ui: &mut Ui, t: &Theme, header: &str, title: &str, detail: &str) {
     let ty = row + (body - 22.0 - detail_g.size().y) / 2.0;
     ui.painter().galley(pos2(info_x, ty), line(ui, title, crate::style::medium(16.0), red, info_w), red);
     ui.painter().galley(pos2(info_x, ty + 22.0), detail_g, t.text_muted);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::invite_badge;
+    use super::super::guild_badge::GuildBadge;
+
+    #[test]
+    fn membership_screening_does_not_mean_the_server_is_verified() {
+        assert_eq!(invite_badge(&["COMMUNITY".into(), "MEMBER_VERIFICATION_GATE_ENABLED".into()]), None);
+        assert_eq!(invite_badge(&["VERIFIED".into()]), Some(GuildBadge::Verified));
+        assert_eq!(invite_badge(&["PARTNERED".into()]), Some(GuildBadge::Partnered));
+        assert_eq!(invite_badge(&["VERIFIED".into(), "PARTNERED".into()]), Some(GuildBadge::VerifiedPartnered));
+    }
 }
